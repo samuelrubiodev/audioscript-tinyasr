@@ -155,6 +155,8 @@ pub async fn route_async(app: &AppHandle, name: &str, args: &Value) -> Result<Va
         "model_remove" => Some((Lane::Quick, std::time::Duration::from_secs(60))),
         "model_dir_set" => Some((Lane::Quick, std::time::Duration::from_secs(20))),
         "audio_processes" => Some((Lane::Quick, std::time::Duration::from_secs(5))),
+        "playground_translate" => Some((Lane::Session, std::time::Duration::from_secs(60))),
+        "playground_compare_asr" => Some((Lane::Session, std::time::Duration::from_secs(120))),
         _ => None,
     };
 
@@ -234,7 +236,28 @@ pub fn route(app: &AppHandle, name: &str, args: &Value) -> Result<Value, CmdErro
 
             let updated = prefs::update(app, |p| patch.apply_to(p)).map_err(CmdError::Failed)?;
             crate::apply_language(app, updated.language);
+            let _ = app.emit("display://mode", updated.display_mode);
             Ok(json!(updated))
+        }
+
+        "playground_translate" => {
+            let req: crate::playground::PlaygroundTranslateRequest = json_arg(args, "request")?;
+            let roots = crate::paths::search_roots(app);
+            let data_dir = app
+                .path()
+                .app_local_data_dir()
+                .map_err(|e| CmdError::Failed(e.to_string()))?;
+            crate::playground::run_translate(&roots, &data_dir, req)
+                .map(|res| json!(res))
+                .map_err(CmdError::Failed)
+        }
+
+        "playground_compare_asr" => {
+            let req: crate::playground::AsrCompareRequest = json_arg(args, "request")?;
+            let roots = crate::paths::search_roots(app);
+            crate::playground::run_compare_asr(&roots, req)
+                .map(|res| json!(res))
+                .map_err(CmdError::Failed)
         }
 
         "prefs_reset" => {

@@ -315,6 +315,10 @@ fn build_translator(
         zh_script: prefs.zh_script,
         model_dir: None,
         mt_model_tier: prefs.mt_model_tier,
+        device: prefs.compute_device,
+        precision: prefs.compute_precision,
+        max_threads: prefs.mt_threads,
+        context_window: prefs.context_window,
     };
     cfg.target_lang = effective_target_lang(
         cfg.engine,

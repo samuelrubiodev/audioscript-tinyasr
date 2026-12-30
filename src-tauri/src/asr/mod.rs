@@ -1,16 +1,16 @@
+pub mod latin_case;
 pub mod mac_native;
 pub mod offline;
 pub mod segment;
 pub mod slice;
 pub mod streaming;
+pub mod tinyasr_engine;
 
 use crate::config::AsrConfig;
 use crate::i18n::{tf, tr, Key};
 use crate::transcript::TranscriptSegment;
 
 pub const TARGET_SAMPLE_RATE: u32 = 16_000;
-
-pub mod latin_case;
 
 #[derive(Debug, thiserror::Error)]
 pub enum AsrError {
@@ -54,6 +54,13 @@ pub struct EngineCaps {
 }
 
 impl EngineCaps {
+    pub const TINYASR_STREAMING: Self = Self {
+        streaming: true,
+        produces_partial: true,
+        requires_full_utterance: false,
+        supports_endpoint: true,
+    };
+
     pub const STREAMING_TRANSDUCER: Self = Self {
         streaming: true,
         produces_partial: true,

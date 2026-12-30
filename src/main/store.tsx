@@ -10,6 +10,9 @@ import {
   appInfo,
   audioDevices,
   type CmdPermissionError,
+  ComputeDevice,
+  ComputePrecision,
+  DisplayMode,
   EngineType,
   EVENT,
   audioProcesses as fetchAudioProcesses,
@@ -22,6 +25,7 @@ import {
   type LanguageAlert,
   type MacSpeechStatus,
   macSpeechStatus,
+  MtModelTier,
   type OverlayConfig,
   on,
   overlayConfigGet,
@@ -73,6 +77,14 @@ interface Store {
   appTargets: AppRef[]
   translateEngine: TranslateEngine
   asrEngine: EngineType
+  mtModelTier: MtModelTier
+  displayMode: DisplayMode
+  computeDevice: ComputeDevice
+  computePrecision: ComputePrecision
+  asrThreads: number | null
+  mtThreads: number | null
+  contextWindow: number
+  mergePauseMs: number
   sourceLang: string
   targetLang: string
   zhScript: ZhScript
@@ -150,6 +162,14 @@ interface Store {
   setAppTargets: (v: AppRef[]) => void
   setTranslateEngine: (v: TranslateEngine) => void
   setAsrEngine: (v: EngineType) => void
+  setMtModelTier: (v: MtModelTier) => void
+  setDisplayMode: (v: DisplayMode) => void
+  setComputeDevice: (v: ComputeDevice) => void
+  setComputePrecision: (v: ComputePrecision) => void
+  setAsrThreads: (v: number | null) => void
+  setMtThreads: (v: number | null) => void
+  setContextWindow: (v: number) => void
+  setMergePauseMs: (v: number) => void
   setEngineAndDirection: (engine: TranslateEngine, source: string, target: string, script: ZhScript) => void
   setDirection: (source: string, target: string, script: ZhScript) => void
   changeTheme: (v: Theme) => Promise<void>
@@ -186,9 +206,17 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const [mixSystemDevice, setMixSystemDevice] = useState('')
   const [appTargets, setAppTargetsState] = useState<AppRef[]>([])
   const [translateEngine, setTranslateEngine] = useState<TranslateEngine>(TranslateEngine.LocalNmt)
-  const [asrEngine, setAsrEngine] = useState<EngineType>(EngineType.LocalStreaming)
+  const [asrEngine, setAsrEngine] = useState<EngineType>(EngineType.TinyAsr)
+  const [mtModelTier, setMtModelTierState] = useState<MtModelTier>(MtModelTier.LmtFast)
+  const [displayMode, setDisplayModeState] = useState<DisplayMode>(DisplayMode.TranslationOnly)
+  const [computeDevice, setComputeDeviceState] = useState<ComputeDevice>(ComputeDevice.Cpu)
+  const [computePrecision, setComputePrecisionState] = useState<ComputePrecision>(ComputePrecision.Int8Float32)
+  const [asrThreads, setAsrThreadsState] = useState<number | null>(null)
+  const [mtThreads, setMtThreadsState] = useState<number | null>(null)
+  const [contextWindow, setContextWindowState] = useState(2)
+  const [mergePauseMs, setMergePauseMsState] = useState(1200)
   const [sourceLang, setSourceLang] = useState('en')
-  const [targetLang, setTargetLang] = useState('zh')
+  const [targetLang, setTargetLang] = useState('es')
   const [zhScript, setZhScript] = useState(ZhScript.Simplified)
   const [theme, setTheme] = useState<Theme>(Theme.System)
   const [language, setLanguage] = useState<Language>(Language.System)
@@ -306,6 +334,14 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         setAudioSource(p.audioSource as AudioSourceKind)
         setTranslateEngine(p.translateEngine)
         setAsrEngine(p.asrEngine)
+        setMtModelTierState(p.mtModelTier ?? MtModelTier.LmtFast)
+        setDisplayModeState(p.displayMode ?? DisplayMode.TranslationOnly)
+        setComputeDeviceState(p.computeDevice ?? ComputeDevice.Cpu)
+        setComputePrecisionState(p.computePrecision ?? ComputePrecision.Int8Float32)
+        setAsrThreadsState(p.asrThreads ?? null)
+        setMtThreadsState(p.mtThreads ?? null)
+        setContextWindowState(p.contextWindow ?? 2)
+        setMergePauseMsState(p.mergePauseMs ?? 1200)
         setSourceLang(p.sourceLang)
         setTargetLang(p.targetLang)
         setZhScript(p.zhScript)
@@ -557,7 +593,17 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           const recordAudio = options?.recordAudio ?? false
           setStatus(
             await withTimeout(
-              sessionStart(selection, translateEngine, sourceLang, targetLang, zhScript, audioSource, recordAudio),
+              sessionStart(
+                selection,
+                translateEngine,
+                sourceLang,
+                targetLang,
+                zhScript,
+                audioSource,
+                recordAudio,
+                asrEngine,
+                mtModelTier,
+              ),
               START_TIMEOUT_MS,
               t('error.startTimeout'),
             ),
@@ -602,6 +648,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       appTargets,
       translateEngine,
       asrEngine,
+      mtModelTier,
       sourceLang,
       targetLang,
       zhScript,
@@ -718,6 +765,70 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       setAsrEngine(v)
       void patchPrefs({ asrEngine: v })
       track('setting_changed', { key: 'asr_engine', value: v })
+    },
+    [patchPrefs],
+  )
+
+  const changeMtModelTier = useCallback(
+    (v: MtModelTier) => {
+      setMtModelTierState(v)
+      void patchPrefs({ mtModelTier: v })
+    },
+    [patchPrefs],
+  )
+
+  const changeDisplayMode = useCallback(
+    (v: DisplayMode) => {
+      setDisplayModeState(v)
+      void patchPrefs({ displayMode: v })
+    },
+    [patchPrefs],
+  )
+
+  const changeComputeDevice = useCallback(
+    (v: ComputeDevice) => {
+      setComputeDeviceState(v)
+      void patchPrefs({ computeDevice: v })
+    },
+    [patchPrefs],
+  )
+
+  const changeComputePrecision = useCallback(
+    (v: ComputePrecision) => {
+      setComputePrecisionState(v)
+      void patchPrefs({ computePrecision: v })
+    },
+    [patchPrefs],
+  )
+
+  const changeAsrThreads = useCallback(
+    (v: number | null) => {
+      setAsrThreadsState(v)
+      if (v !== null) void patchPrefs({ asrThreads: v })
+    },
+    [patchPrefs],
+  )
+
+  const changeMtThreads = useCallback(
+    (v: number | null) => {
+      setMtThreadsState(v)
+      if (v !== null) void patchPrefs({ mtThreads: v })
+    },
+    [patchPrefs],
+  )
+
+  const changeContextWindow = useCallback(
+    (v: number) => {
+      setContextWindowState(v)
+      void patchPrefs({ contextWindow: v })
+    },
+    [patchPrefs],
+  )
+
+  const changeMergePauseMs = useCallback(
+    (v: number) => {
+      setMergePauseMsState(v)
+      void patchPrefs({ mergePauseMs: v })
     },
     [patchPrefs],
   )
@@ -843,6 +954,14 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       appTargets,
       translateEngine,
       asrEngine,
+      mtModelTier,
+      displayMode,
+      computeDevice,
+      computePrecision,
+      asrThreads,
+      mtThreads,
+      contextWindow,
+      mergePauseMs,
       sourceLang,
       targetLang,
       zhScript,
@@ -900,6 +1019,14 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       setAppTargets: changeAppTargets,
       setTranslateEngine: changeTranslateEngine,
       setAsrEngine: changeAsrEngine,
+      setMtModelTier: changeMtModelTier,
+      setDisplayMode: changeDisplayMode,
+      setComputeDevice: changeComputeDevice,
+      setComputePrecision: changeComputePrecision,
+      setAsrThreads: changeAsrThreads,
+      setMtThreads: changeMtThreads,
+      setContextWindow: changeContextWindow,
+      setMergePauseMs: changeMergePauseMs,
       setEngineAndDirection: changeEngineAndDirection,
       setDirection: changeDirection,
       changeTheme,
@@ -930,6 +1057,14 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       appTargets,
       translateEngine,
       asrEngine,
+      mtModelTier,
+      displayMode,
+      computeDevice,
+      computePrecision,
+      asrThreads,
+      mtThreads,
+      contextWindow,
+      mergePauseMs,
       sourceLang,
       targetLang,
       zhScript,
@@ -982,6 +1117,14 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       changeAppTargets,
       changeTranslateEngine,
       changeAsrEngine,
+      changeMtModelTier,
+      changeDisplayMode,
+      changeComputeDevice,
+      changeComputePrecision,
+      changeAsrThreads,
+      changeMtThreads,
+      changeContextWindow,
+      changeMergePauseMs,
       changeEngineAndDirection,
       changeDirection,
       changeTheme,

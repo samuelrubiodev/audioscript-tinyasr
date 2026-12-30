@@ -1,80 +1,160 @@
-<p align="center">
-  <strong>English</strong> &nbsp;|&nbsp; <a href="README.zh-CN.md">简体中文</a>
-</p>
+# AudioScript · TinyASR
 
-<div align="center">
+Aplicación de escritorio de transcripción y traducción en tiempo real **100 % local**, evolucionada a partir de [niyongsheng/AudioScript](https://github.com/niyongsheng/AudioScript).
 
-<img src="src-tauri/icons/128x128@2x.png" width="128" height="128" alt="AudioScript">
+Sustituye el flujo centrado en bloques/Zipformer por una arquitectura modular basada en **TinyASR** (motor principal nativo en Rust), **LMT-60 Fast** (traducción local inglés → español mediante CTranslate2 INT8) y una **visualización de lectura continua** pensada para sesiones prolongadas.
 
-<h1>AudioScript</h1>
+> **Procedencia y atribución**: Este repositorio es un repositorio Git independiente (no un fork de GitHub) que conserva el historial original y los avisos de copyright/licencia MIT de [AudioScript](https://github.com/niyongsheng/AudioScript) (Copyright © 2026 Nico). El remoto `upstream` apunta al repositorio original para referencia y consultas futuras.
 
-<p>Turn system audio, app audio, and your microphone into live bilingual subtitles for foreign podcasts, videos, and meetings: source text plus translation. Meeting mode records locally and runs voice analysis offline afterwards, with transcripts saved locally. Chinese and English models work out of the box, with 29+ languages supported; on macOS 26+, system translation is also available.</p>
+---
 
-<p>
-  <a href="https://audioscript.looplooptech.com/">Website</a> ·
-  <a href="https://audioscript.looplooptech.com/#download">Download</a>
-</p>
+## Diferencias principales respecto a AudioScript
 
-<p>
-  <img src="https://img.shields.io/badge/macOS-14.2%2B-111111?style=flat-square&logo=apple&logoColor=white" alt="macOS 14.2+">
-  <img src="https://img.shields.io/badge/Windows-10%2B-111111?style=flat-square&logo=windows&logoColor=white" alt="Windows 10+">
-  <img src="https://img.shields.io/badge/Ubuntu-24-111111?style=flat-square&logo=ubuntu&logoColor=white" alt="Ubuntu 24">
-  <img src="https://img.shields.io/badge/Tauri-2-24C8DB?style=flat-square&logo=tauri&logoColor=white" alt="Tauri 2">
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-555555?style=flat-square" alt="MIT"></a>
-</p>
+| Área | AudioScript original | Este proyecto |
+| --- | --- | --- |
+| Motor ASR principal | Zipformer (`sherpa-onnx`) | **TinyASR** nativo en Rust (INT4, Silero VAD y end-of-turn head, Apache-2.0). Zipformer queda como motor secundario. |
+| Motor MT predeterminado | OPUS-MT (`en ↔ zh`) | **LMT-60 Fast** (`NiuTrans/LMT-60-0.6B`, CT2 INT8, `en → es` por defecto, preparado para más idiomas). |
+| Gestión de segmentos | Cada segmento final se traduce por separado | **SegmentManager**: agrupa fragmentos cortos, respeta pausas/puntuación/hablantes, aplica ventana de contexto y garantiza orden por secuencia monotónica. |
+| Visualización | Lista de bloques separados | **Lectura continua** (`ContinuousTranscript`): prosa fluida, ajuste automático al ancho, scroll inteligente, párrafos solo en pausas largas (`>= 3 s`). |
+| Modos de vista | Solo bilingüe (original arriba) | **3 modos instantáneos sin reiniciar**: Solo traducción (predeterminado), Bilingüe (traducción prioritaria) y Solo original. |
+| Diagnóstico | Solo CLI `bench` | **Translation Playground** y **Comparación de motores ASR** integrados en la sección *Pruebas*, reutilizando la caché del modelo. |
+| GPU futura | Solo CPU fijo | Abstracción `ComputeDevice::{Cpu, Cuda}` y `ComputePrecision` lista para futura aceleración (p. ej. GTX 1660 Super / `sm_75`). |
 
-<p>
-  <a href="https://trendshift.io/repositories/312558?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-312558" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/312558/daily?language=Rust" alt="niyongsheng%2FAudioScript | Trendshift" width="250" height="55" /></a>
-</p>
+---
 
-</div>
+## Características principales
 
-<br>
+- **Ejecución local y sin nube**: reconocimiento, detección de voz y traducción corren en tu máquina.
+- **Captura flexible** (heredada de AudioScript / `flexaudio`): sonido del sistema, micrófono, mezcla simultánea y captura por aplicación (en plataformas soportadas).
+- **Lectura continua**: ventana principal y overlay flotante sincronizados mediante el evento `display://mode`.
+- **Control de recursos**: hilos configurables para ASR y traducción, precisión selectable (`int8-float32`, `int8`, `auto`, `float32`) y ventana de contexto configurable (`0–4`).
+- **Privacidad**: telemetría desactivada por defecto (`analytics_enabled: false`).
+- **Herramientas de desarrollo**: prueba manual de traducción con latencia real en ms y comparación de motores ASR sobre el mismo archivo de audio.
 
-https://github.com/user-attachments/assets/b1f88a82-b3fe-4721-8736-af6a9e4d828e
+---
 
-## Features
+## Arquitectura
 
-- **Capture**: per-app audio / system audio / microphone / system + microphone mixed.
-- **Meeting**: local 16 kHz WAV recording; manual offline voice separation (pyannote segmentation + 3D-Speaker voiceprints), rename speakers to remember their voiceprints, optional speaker names in the overlay; open local recordings (MP3 / AAC / M4A / FLAC / WAV / OGG) to transcribe and process.
-- **Library**: every transcript is saved as Markdown under `~/AudioScript`; search, read or edit the Markdown source, rename titles, and delete to the system trash.
-- **Dictionary**: local voiceprint dictionary and per-direction glossary that pins translations in live and post-meeting translation.
-- **Background**: tray-resident, closing the window does not quit, single instance, launch at login, prevents idle sleep during sessions.
-- **Recognition**: bundled Zipformer streaming bilingual recognition; optional X-ASR, Nemotron 3.5, and Qwen3-ASR.
-- **Translation**: bundled Opus-MT en ↔ zh; optional LMT-60 and NLLB-200; glossary terms enforced.
-- **Overlay**: bilingual source and translation; optional speaker names; adjustable font size, opacity, line count, and a colorful flowing border.
-- **Internationalization**: zh-CN / zh-TW / en / ja / ko / fr / de / es / pt-BR / ru / it / id / ar.
+Consulta el diseño detallado, el diagrama de flujo y las decisiones técnicas en [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
-## Privacy
+Módulos principales en `src-tauri/src/`:
 
-* Speech recognition, translation, and speaker separation run entirely on-device and work offline.
-* Transcripts, meeting recordings, voiceprints, and glossaries stay local.
-* Anonymous usage analytics via Aptabase and crash reports via Sentry; disable both under General → Privacy.
+- `asr/tinyasr_engine.rs` — Adaptador principal TinyASR (`AsrEngine` + `TinyAsrSliceDecoder`).
+- `asr/streaming.rs` — Motor secundario `sherpa-onnx` Zipformer / X-ASR / Nemotron.
+- `translate/lmt.rs` — Motor LMT-60 Fast/High con soporte de contexto, precisión, hilos y validación de dispositivo.
+- `segment_manager.rs` — Agrupación de fragmentos, ventana de contexto, detección de párrafos y control de orden monotónico.
+- `session_core.rs` — Máquina de estados de la sesión (parcial / confirmado / traducido).
+- `playground.rs` — Backend de *Translation Playground* y comparación ASR.
+- `audio/` — Captura de audio multiplataforma (`flexaudio`).
+- `overlay/` — Gestión de la ventana flotante de subtítulos.
 
-## Requirements
+---
 
-* macOS 14.2+ on Apple Silicon, Windows 10+, or Ubuntu 24 (x64).
-* x86-64 CPUs need SSE4.1. Intel MKL acceleration is on by default and can be turned off under Settings → Translation; CPUs without AVX2 (Pentium / Celeron, some VMs) use the portable backend automatically.
+## Requisitos e instalación en Linux (Arch Linux / PipeWire / Wayland)
 
-## Build
+### Dependencias del sistema
 
 ```bash
-pnpm install          # deps + ASR model and Silero VAD (≈ 59 MB)
-pnpm fetch:mt         # fetch models
-pnpm tauri dev        # dev mode
-pnpm tauri build      # package
+sudo pacman -S --needed base-devel cmake pkgconf git rust nodejs npm \
+  webkit2gtk-4.1 gtk3 libpipewire openssl patchelf
 ```
 
+(Opcional: instala `pnpm` si quieres usar exactamente el gestor del `package.json`: `npm i -g pnpm`.)
 
-## Contact
+### Clonar y configurar modelos
 
-- X: [@niyongsheng](https://x.com/niyongsheng)
-- E-mail: niyongsheng@Outlook.com
+```bash
+git clone https://github.com/samuelrubiodev/audioscript-tinyasr.git
+cd audioscript-tinyasr
+npm install
 
-## License
+# 1. Descargar TinyASR (en/es/it/pt + Silero VAD, ~34 MiB comprimido)
+node scripts/fetch-tinyasr.mjs
 
-- [MIT](LICENSE)  
+# Otros paquetes opcionales de TinyASR:
+# node scripts/fetch-tinyasr.mjs --pack=fr-de
+# node scripts/fetch-tinyasr.mjs --pack=zh --para --lid
 
-- [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) Apache-2.0, [X-ASR](https://huggingface.co/GilgameshWind/X-ASR-zh-en) Apache-2.0, [Nemotron 3.5 ASR](https://huggingface.co/nvidia/nemotron-3.5-asr-streaming-0.6b) OpenMDW-1.1 (optional), [Qwen3-ASR](https://huggingface.co/Qwen/Qwen3-ASR-0.6B) Apache-2.0, [pyannote segmentation](https://huggingface.co/pyannote/segmentation-3.0) MIT (optional), [3D-Speaker CAM++](https://github.com/modelscope/3D-Speaker) Apache-2.0 (optional), [Silero VAD](https://github.com/snakers4/silero-vad) MIT, [CTranslate2](https://github.com/OpenNMT/CTranslate2) MIT, [opus-mt](https://github.com/Helsinki-NLP), [LMT-60](https://huggingface.co/NiuTrans/LMT-60-0.6B) Apache-2.0 (optional), [NLLB-200](https://huggingface.co/facebook/nllb-200-distilled-600M) CC-BY-NC-4.0 (optional), [translation-rs](https://github.com/doom-fish/translation-rs) MIT OR Apache-2.0, [flexaudio](https://crates.io/crates/flexaudio) MIT, [symphonia](https://github.com/pdeljanov/Symphonia) MPL-2.0, [tauri-nspanel](https://github.com/ahkohd/tauri-nspanel) MIT OR Apache-2.0
+# 2. Descargar y convertir LMT-60 Fast (0.6B) a CTranslate2 INT8
+node scripts/fetch-mt-model.mjs --lmt-fast
+```
 
-[![Star History Chart](https://api.star-history.com/svg?repos=niyongsheng/AudioScript&type=Date)](https://star-history.com/#niyongsheng/AudioScript&Date)
+### Ejecutar en desarrollo / compilar
+
+```bash
+npx tauri dev
+# o compilar en release:
+npx tauri build
+```
+
+### Notas para Wayland e Hyprland
+
+En Wayland nativo los compositores gestionan la posición y fijación de ventanas. En **Hyprland**, puedes añadir estas reglas en `~/.config/hypr/hyprland.conf`:
+
+```ini
+windowrulev2 = float, class:^(AudioScript|audioscript)$
+windowrulev2 = pin, title:^(overlay)$
+windowrulev2 = nofocus, title:^(overlay)$
+windowrulev2 = noborder, title:^(overlay)$
+windowrulev2 = noblur, title:^(overlay)$
+```
+
+Si tu compositor no permite *click-through* bajo Wayland nativo, inicia con `GDK_BACKEND=x11` (XWayland).
+
+---
+
+## Instalación en Windows
+
+1. Instala **Visual Studio Build Tools** (C++ desktop workload), **CMake**, **Rust** (`rustup`), **Node.js** y **WebView2**.
+2. Clona el repositorio y ejecuta `npm install`.
+3. Descarga los modelos:
+   ```powershell
+   node scripts/fetch-tinyasr.mjs
+   node scripts/fetch-mt-model.mjs --lmt-fast
+   ```
+4. Ejecuta `npx tauri dev` o `npx tauri build`.
+
+Nota: la captura multicanal de micrófono y la compatibilidad con rutas `\\?\` (mediante `dunce`) se heredan directamente de AudioScript.
+
+---
+
+## Configuración de modelos y almacenamiento
+
+Los modelos se buscan en este orden:
+
+1. Variable de entorno `AUDIOSCRIPT_MODEL_DIR` (si se define).
+2. Recursos empaquetados del bundle.
+3. Árbol de desarrollo `src-tauri/assets/models/`:
+   - `asr-tinyasr/` → `en-es-it-pt.tzf`, `silero_vad.onnx` (opcional: `tinypar.tpar`).
+   - `mt-lmt-fast/` → `model.bin`, `tokenizer.json`, `config.json`, `vocabulary.json`.
+4. Directorio local de usuario (`~/.local/share/com.audioscript.desktop/models/` en Linux) o carpeta personalizada en ajustes.
+
+---
+
+## Uso de Translation Playground y comparación ASR
+
+Abre la sección **Pruebas** en la barra lateral:
+
+- **Translation Playground**: introduce texto manualmente, elige par de idiomas (inicial: `en → es`), contexto opcional, precisión e hilos CPU. Ejecuta LMT-60 Fast reutilizando la instancia en caché y muestra la latencia real en milisegundos.
+- **Comparación de motores ASR**: elige un archivo `.wav`/`.mp3`/`.flac`/`.ogg`/`.m4a`, selecciona **TinyASR** y/o **Zipformer (secundario)** y compara transcripción, latencia, RTF y uso máximo de memoria (RSS en Linux).
+
+---
+
+## Solución de problemas
+
+- **`TinyASR model files missing`**: ejecuta `node scripts/fetch-tinyasr.mjs` para descargar y descomprimir `en-es-it-pt.tzf` y `silero_vad.onnx`.
+- **Sin audio del sistema en Linux**: comprueba con `pactl list short sources` que PipeWire/PulseAudio exponga un monitor de salida y selecciona ese dispositivo en **Audio**.
+- **Error `CUDA acceleration is not enabled in this CPU build`**: selecciona **CPU** como dispositivo de cómputo en *Pruebas* / configuración. CUDA está abstraído para futuras versiones.
+- **Traducción lenta en CPU AMD (p. ej. Ryzen 5 3600)**: CTranslate2 usa automáticamente `ruy` en lugar de MKL; prueba ajustar `Hilos MT` (4–6 suele ir bien en un 6c/12t) o cambiar la precisión entre `int8-float32` e `int8`.
+
+---
+
+## Licencias
+
+- **Código del proyecto**: [MIT](LICENSE) (heredado de [niyongsheng/AudioScript](https://github.com/niyongsheng/AudioScript), Copyright © 2026 Nico).
+- **TinyASR (biblioteca y modelos)**: Apache-2.0 — [dkaraush/tinyasr](https://github.com/dkaraush/tinyasr) / [TelegramMessenger/TinyASR](https://huggingface.co/TelegramMessenger/TinyASR).
+- **Silero VAD**: MIT — [snakers4/silero-vad](https://github.com/snakers4/silero-vad).
+- **LMT-60-0.6B**: Apache-2.0 — [NiuTrans/LMT-60-0.6B](https://huggingface.co/NiuTrans/LMT-60-0.6B).
+- **CTranslate2**: MIT — [OpenNMT/CTranslate2](https://github.com/OpenNMT/CTranslate2).
+- **sherpa-onnx (secundario)**: Apache-2.0 — [k2-fsa/sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx).
+- **NLLB-200 (opcional)**: CC-BY-NC-4.0 (solo uso no comercial).

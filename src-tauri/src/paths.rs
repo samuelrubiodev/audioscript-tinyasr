@@ -371,6 +371,19 @@ pub fn missing_asr_files(dir: &Path, entry: &CatalogEntry) -> Result<Vec<String>
 
     let mut missing = Vec::new();
     match req.format {
+        AsrFormat::TinyAsr => {
+            if let Ok(names) = file_names(dir) {
+                if !names.iter().any(|n| n.ends_with(".tzf")) {
+                    missing.push("*.tzf".to_owned());
+                }
+                if !names.iter().any(|n| n == VAD_MODEL_FILE) {
+                    missing.push(VAD_MODEL_FILE.to_owned());
+                }
+            } else {
+                missing.push("*.tzf".to_owned());
+                missing.push(VAD_MODEL_FILE.to_owned());
+            }
+        }
         AsrFormat::Transducer => {
             let names = file_names(dir)?;
             for (prefix, precision) in [

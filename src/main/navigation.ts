@@ -1,7 +1,16 @@
 import { t } from '@/shared/i18n'
 import type { SidebarItem } from '@/ui/Sidebar'
 
-export type PageId = 'transcribe' | 'audio' | 'translate' | 'dictionary' | 'overlay' | 'general' | 'models' | 'about'
+export type PageId =
+  | 'transcribe'
+  | 'audio'
+  | 'translate'
+  | 'dictionary'
+  | 'overlay'
+  | 'playground'
+  | 'general'
+  | 'models'
+  | 'about'
 
 export function navItems(): SidebarItem<PageId>[] {
   return [
@@ -29,6 +38,11 @@ export function navItems(): SidebarItem<PageId>[] {
       id: 'overlay',
       label: t('nav.overlay'),
       icon: 'overlay',
+    },
+    {
+      id: 'playground',
+      label: 'Pruebas',
+      icon: 'sparkle',
     },
     { id: 'general', label: t('nav.general'), icon: 'settings' },
     { id: 'models', label: t('nav.models'), icon: 'chip' },

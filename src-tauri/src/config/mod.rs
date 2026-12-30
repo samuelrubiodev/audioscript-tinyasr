@@ -6,8 +6,72 @@ use crate::models::catalog;
 #[typeshare]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "kebab-case")]
-pub enum EngineType {
+pub enum ComputeDevice {
     #[default]
+    Cpu,
+    /// Reserved for future GPU acceleration (e.g. GTX 1660 Super / sm_75).
+    Cuda,
+}
+
+impl ComputeDevice {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Cpu => "cpu",
+            Self::Cuda => "cuda",
+        }
+    }
+}
+
+#[typeshare]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum ComputePrecision {
+    Auto,
+    Int8,
+    #[default]
+    Int8Float32,
+    Float32,
+}
+
+impl ComputePrecision {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Int8 => "int8",
+            Self::Int8Float32 => "int8-float32",
+            Self::Float32 => "float32",
+        }
+    }
+}
+
+#[typeshare]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum DisplayMode {
+    #[default]
+    TranslationOnly,
+    Bilingual,
+    OriginalOnly,
+}
+
+impl DisplayMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::TranslationOnly => "translationOnly",
+            Self::Bilingual => "bilingual",
+            Self::OriginalOnly => "originalOnly",
+        }
+    }
+}
+
+#[typeshare]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum EngineType {
+    /// Primary native Rust ASR engine (TelegramMessenger/TinyASR).
+    #[default]
+    TinyAsr,
+    /// Secondary/legacy sherpa-onnx streaming engine (Zipformer / X-ASR / Nemotron).
     LocalStreaming,
     LocalWhisper,
     MacNative,
@@ -17,6 +81,7 @@ pub enum EngineType {
 impl EngineType {
     pub fn as_str(self) -> &'static str {
         match self {
+            Self::TinyAsr => "tinyasr",
             Self::LocalStreaming => "local-streaming",
             Self::LocalWhisper => "local-whisper",
             Self::MacNative => "mac-native",
@@ -25,7 +90,7 @@ impl EngineType {
     }
 
     pub fn is_wired(self) -> bool {
-        matches!(self, Self::LocalStreaming | Self::MacNative)
+        matches!(self, Self::TinyAsr | Self::LocalStreaming | Self::MacNative)
     }
 }
 
@@ -112,17 +177,23 @@ pub struct AsrConfig {
     pub model_dir: Option<String>,
     pub remote_api: Option<RemoteApiConfig>,
     pub endpoint: EndpointConfig,
+    pub device: ComputeDevice,
+    pub max_threads: Option<u8>,
+    pub low_cpu: bool,
 }
 
 impl Default for AsrConfig {
     fn default() -> Self {
         Self {
-            engine_type: EngineType::LocalStreaming,
-            source_lang: "zh".into(),
-            target_lang: "zh".into(),
+            engine_type: EngineType::TinyAsr,
+            source_lang: "en".into(),
+            target_lang: "es".into(),
             model_dir: None,
             remote_api: None,
             endpoint: EndpointConfig::default(),
+            device: ComputeDevice::Cpu,
+            max_threads: None,
+            low_cpu: false,
         }
     }
 }
@@ -172,6 +243,10 @@ pub struct TranslateConfig {
     pub zh_script: ZhScript,
     pub model_dir: Option<String>,
     pub mt_model_tier: MtModelTier,
+    pub device: ComputeDevice,
+    pub precision: ComputePrecision,
+    pub max_threads: Option<u8>,
+    pub context_window: u8,
 }
 
 impl Default for TranslateConfig {
@@ -179,10 +254,14 @@ impl Default for TranslateConfig {
         Self {
             engine: TranslateEngine::default(),
             source_lang: "en".into(),
-            target_lang: "zh".into(),
+            target_lang: "es".into(),
             zh_script: ZhScript::default(),
             model_dir: None,
             mt_model_tier: MtModelTier::default(),
+            device: ComputeDevice::Cpu,
+            precision: ComputePrecision::Int8Float32,
+            max_threads: None,
+            context_window: 2,
         }
     }
 }
@@ -297,7 +376,10 @@ pub const MAX_OVERLAY_HEIGHT: u32 = 2160;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "kebab-case")]
 pub enum AsrModelTier {
+    /// Primary TinyASR INT4 model pack (en/es/it/pt).
     #[default]
+    TinyAsr,
+    /// Secondary sherpa-onnx Zipformer small bilingual zh-en model.
     Builtin,
     HighAccuracy,
     XAsr,
@@ -308,6 +390,7 @@ pub enum AsrModelTier {
 impl AsrModelTier {
     pub fn as_str(self) -> &'static str {
         match self {
+            Self::TinyAsr => "tinyasr",
             Self::Builtin => "builtin",
             Self::HighAccuracy => "high-accuracy",
             Self::XAsr => "x-asr",
@@ -318,6 +401,7 @@ impl AsrModelTier {
 
     pub fn parse(s: &str) -> Option<Self> {
         match s {
+            "tinyasr" => Some(Self::TinyAsr),
             "builtin" => Some(Self::Builtin),
             "high-accuracy" => Some(Self::HighAccuracy),
             "x-asr" => Some(Self::XAsr),
@@ -332,9 +416,10 @@ impl AsrModelTier {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "kebab-case")]
 pub enum MtModelTier {
-    #[default]
     Base,
     Multilingual,
+    /// Primary translation model: NiuTrans/LMT-60-0.6B (Apache-2.0, CT2 INT8).
+    #[default]
     LmtFast,
     LmtHigh,
 }
@@ -585,6 +670,13 @@ pub struct Preferences {
     pub analytics_enabled: bool,
     pub mkl_enabled: bool,
     pub debug_dump: bool,
+    pub display_mode: DisplayMode,
+    pub compute_device: ComputeDevice,
+    pub compute_precision: ComputePrecision,
+    pub asr_threads: Option<u8>,
+    pub mt_threads: Option<u8>,
+    pub context_window: u8,
+    pub merge_pause_ms: u32,
 }
 
 impl Default for Preferences {
@@ -598,7 +690,7 @@ impl Default for Preferences {
             translate_engine: TranslateEngine::default(),
             asr_engine: EngineType::default(),
             source_lang: "en".into(),
-            target_lang: "zh".into(),
+            target_lang: "es".into(),
             zh_script: ZhScript::default(),
             overlay: OverlayConfig::default(),
             theme: Theme::default(),
@@ -611,9 +703,16 @@ impl Default for Preferences {
             asr_model_tier: AsrModelTier::default(),
             mt_model_tier: MtModelTier::default(),
             models_dir: None,
-            analytics_enabled: true,
+            analytics_enabled: false,
             mkl_enabled: true,
             debug_dump: false,
+            display_mode: DisplayMode::default(),
+            compute_device: ComputeDevice::default(),
+            compute_precision: ComputePrecision::default(),
+            asr_threads: None,
+            mt_threads: None,
+            context_window: 2,
+            merge_pause_ms: 1_200,
         }
     }
 }
@@ -638,9 +737,17 @@ pub struct PrefsPatch {
     pub sidebar_visible: Option<bool>,
     pub onboarding_done: Option<bool>,
     pub asr_model_tier: Option<AsrModelTier>,
+    pub mt_model_tier: Option<MtModelTier>,
     pub analytics_enabled: Option<bool>,
     pub mkl_enabled: Option<bool>,
     pub debug_dump: Option<bool>,
+    pub display_mode: Option<DisplayMode>,
+    pub compute_device: Option<ComputeDevice>,
+    pub compute_precision: Option<ComputePrecision>,
+    pub asr_threads: Option<u8>,
+    pub mt_threads: Option<u8>,
+    pub context_window: Option<u8>,
+    pub merge_pause_ms: Option<u32>,
 }
 
 impl PrefsPatch {
@@ -729,6 +836,9 @@ impl PrefsPatch {
         if let Some(v) = self.asr_model_tier {
             p.asr_model_tier = v;
         }
+        if let Some(v) = self.mt_model_tier {
+            p.mt_model_tier = v;
+        }
         if let Some(v) = self.analytics_enabled {
             p.analytics_enabled = v;
         }
@@ -737,6 +847,27 @@ impl PrefsPatch {
         }
         if let Some(v) = self.debug_dump {
             p.debug_dump = v;
+        }
+        if let Some(v) = self.display_mode {
+            p.display_mode = v;
+        }
+        if let Some(v) = self.compute_device {
+            p.compute_device = v;
+        }
+        if let Some(v) = self.compute_precision {
+            p.compute_precision = v;
+        }
+        if let Some(v) = self.asr_threads {
+            p.asr_threads = Some(v.clamp(1, 16));
+        }
+        if let Some(v) = self.mt_threads {
+            p.mt_threads = Some(v.clamp(1, 16));
+        }
+        if let Some(v) = self.context_window {
+            p.context_window = v.min(4);
+        }
+        if let Some(v) = self.merge_pause_ms {
+            p.merge_pause_ms = v.clamp(200, 4_000);
         }
     }
 }
@@ -889,6 +1020,7 @@ pub fn effective_target_lang<'a>(
         && match engine {
             TranslateEngine::MacTranslation => is_language_tag(target_lang),
             TranslateEngine::LocalNmt => catalog::mt_entry(mt_tier).supports_language(target_lang),
+            TranslateEngine::Mock | TranslateEngine::Off => is_language_tag(target_lang),
             _ => matches!(target_lang, "en" | "zh"),
         };
     if supported {
@@ -955,10 +1087,15 @@ mod tests {
     }
 
     #[test]
-    fn asr_engine_defaults_to_local_streaming() {
+    fn asr_engine_defaults_to_tinyasr() {
+        assert_eq!(Preferences::default().asr_engine, EngineType::TinyAsr);
+        assert_eq!(Preferences::default().asr_model_tier, AsrModelTier::TinyAsr);
+        assert_eq!(Preferences::default().mt_model_tier, MtModelTier::LmtFast);
+        assert_eq!(Preferences::default().source_lang, "en");
+        assert_eq!(Preferences::default().target_lang, "es");
         assert_eq!(
-            Preferences::default().asr_engine,
-            EngineType::LocalStreaming
+            Preferences::default().display_mode,
+            DisplayMode::TranslationOnly
         );
     }
 
@@ -998,6 +1135,7 @@ mod tests {
             device_id: Some("keep-me".into()),
             translate_engine: TranslateEngine::Off,
             asr_engine: crate::config::EngineType::LocalStreaming,
+            asr_model_tier: AsrModelTier::Builtin,
             source_lang: "zh".into(),
             ..Default::default()
         }
@@ -1088,6 +1226,7 @@ mod tests {
         let local = Preferences {
             translate_engine: TranslateEngine::LocalNmt,
             asr_model_tier: AsrModelTier::Qwen3,
+            mt_model_tier: MtModelTier::Base,
             source_lang: "ja".into(),
             target_lang: "zh".into(),
             ..Default::default()
@@ -1248,6 +1387,8 @@ mod tests {
     #[test]
     fn sanitize_repairs_unsupported_or_same_target_language() {
         let same = Preferences {
+            asr_model_tier: AsrModelTier::Builtin,
+            mt_model_tier: MtModelTier::Base,
             source_lang: "zh".into(),
             target_lang: "zh".into(),
             ..Default::default()
@@ -1256,6 +1397,7 @@ mod tests {
         assert_eq!(same.target_lang, "en");
 
         let unknown = Preferences {
+            mt_model_tier: MtModelTier::Base,
             source_lang: "en".into(),
             target_lang: "xx".into(),
             ..Default::default()
@@ -1264,6 +1406,8 @@ mod tests {
         assert_eq!(unknown.target_lang, "zh");
 
         let valid = Preferences {
+            asr_model_tier: AsrModelTier::Builtin,
+            mt_model_tier: MtModelTier::Base,
             source_lang: "zh".into(),
             target_lang: "en".into(),
             ..Default::default()
@@ -1348,6 +1492,7 @@ mod tests {
 
         let local = Preferences {
             translate_engine: TranslateEngine::LocalNmt,
+            mt_model_tier: MtModelTier::Base,
             source_lang: "en".into(),
             target_lang: "ja".into(),
             ..Default::default()
@@ -1779,10 +1924,16 @@ mod tests {
     }
 
     #[test]
-    fn analytics_defaults_on_and_patch_can_disable_it() {
-        assert!(Preferences::default().analytics_enabled);
+    fn analytics_defaults_off_and_patch_can_toggle_it() {
+        assert!(!Preferences::default().analytics_enabled);
 
         let mut p = Preferences::default();
+        PrefsPatch {
+            analytics_enabled: Some(true),
+            ..Default::default()
+        }
+        .apply_to(&mut p);
+        assert!(p.analytics_enabled);
         PrefsPatch {
             analytics_enabled: Some(false),
             ..Default::default()

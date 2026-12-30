@@ -3,8 +3,16 @@ use std::sync::{Condvar, Mutex};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Job {
+    /// Monotonic sequence assigned by `SegmentManager` to enforce output ordering.
+    pub seq: u64,
+    /// Anchor segment ID where the translated text is stored.
     pub segment_id: String,
+    /// All confirmed segment IDs coalesced into this translation unit.
+    pub grouped_ids: Vec<String>,
+    /// Source text (potentially coalesced from consecutive short fragments).
     pub text: String,
+    /// Recent confirmed source sentences preceding this unit (oldest to newest).
+    pub context: Vec<String>,
 }
 
 struct Inner {
@@ -94,8 +102,11 @@ mod tests {
 
     fn job(id: &str) -> Job {
         Job {
+            seq: 0,
             segment_id: id.into(),
+            grouped_ids: vec![id.into()],
             text: format!("text-{id}"),
+            context: Vec::new(),
         }
     }
 

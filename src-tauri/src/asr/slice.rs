@@ -2,6 +2,7 @@ use std::path::PathBuf;
 
 use super::offline::Qwen3SliceDecoder;
 use super::streaming::StreamingSliceDecoder;
+use super::tinyasr_engine::TinyAsrSliceDecoder;
 use crate::config::{AsrConfig, AsrModelTier};
 use crate::models::catalog::{self, AsrFormat};
 use crate::paths::{self, ModelSearchRoots};
@@ -17,6 +18,7 @@ pub fn resolve_model(
 ) -> Result<(AsrModelTier, PathBuf), String> {
     let mut tiers = vec![preferred];
     for tier in [
+        AsrModelTier::TinyAsr,
         AsrModelTier::Builtin,
         AsrModelTier::HighAccuracy,
         AsrModelTier::XAsr,
@@ -54,6 +56,14 @@ pub fn resolve_model(
     })
 }
 
+struct TinySliceDecoder(TinyAsrSliceDecoder);
+
+impl SliceTranscriber for TinySliceDecoder {
+    fn transcribe(&mut self, samples: &[f32]) -> Result<String, String> {
+        self.0.transcribe(samples).map_err(|e| e.to_string())
+    }
+}
+
 struct TransducerSliceDecoder(StreamingSliceDecoder);
 
 impl SliceTranscriber for TransducerSliceDecoder {
@@ -88,6 +98,9 @@ pub fn create(
         "post-processing ASR model resolved"
     );
     match entry.asr_format() {
+        Some(AsrFormat::TinyAsr) => Ok(Box::new(TinySliceDecoder(
+            TinyAsrSliceDecoder::new(&cfg).map_err(|e| e.to_string())?,
+        ))),
         Some(AsrFormat::Transducer) => Ok(Box::new(TransducerSliceDecoder(
             StreamingSliceDecoder::new(&cfg, entry).map_err(|e| e.to_string())?,
         ))),

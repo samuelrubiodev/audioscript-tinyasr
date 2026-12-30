@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { useStore } from '@/main/store'
 import { hotkeyLabel } from '@/shared/hotkeys'
 import { useI18n } from '@/shared/i18n'
-import { formatCmdError, type OverlayConfig, overlaySetMode, shortcutsSet } from '@/shared/ipc'
+import { DisplayMode, formatCmdError, type OverlayConfig, overlaySetMode, shortcutsSet } from '@/shared/ipc'
 import { isMacOS } from '@/shared/platform'
 import {
   MAX_FONT_SIZE,
@@ -22,8 +22,18 @@ import { Slider } from '@/ui/Slider'
 import { Switch } from '@/ui/Switch'
 
 export function OverlayPage() {
-  const { info, overlayCfg, overlayVisible, toggleOverlay, updateOverlay, hotkeys, refreshHotkeys, setError } =
-    useStore()
+  const {
+    info,
+    overlayCfg,
+    overlayVisible,
+    toggleOverlay,
+    updateOverlay,
+    hotkeys,
+    refreshHotkeys,
+    setError,
+    displayMode,
+    setDisplayMode,
+  } = useStore()
   const { t } = useI18n()
 
   const [draft, setDraft] = useState<OverlayConfig | null>(overlayCfg)
@@ -56,6 +66,23 @@ export function OverlayPage() {
             <Button icon={overlayVisible ? 'eyeOff' : 'eye'} onClick={() => void toggleOverlay()}>
               {overlayVisible ? t('overlay.hide') : t('overlay.show')}
             </Button>
+          }
+        />
+        <SettingsRow
+          icon="translate"
+          title="Modo de visualización"
+          description="Controla si se muestra solo traducción, bilingüe o solo transcripción original (sin reiniciar)."
+          control={
+            <Segmented
+              label="Modo de visualización"
+              value={displayMode}
+              options={[
+                { value: DisplayMode.TranslationOnly, label: 'Traducción', icon: 'translate' },
+                { value: DisplayMode.Bilingual, label: 'Bilingüe', icon: 'overlay' },
+                { value: DisplayMode.OriginalOnly, label: 'Original', icon: 'waveform' },
+              ]}
+              onChange={setDisplayMode}
+            />
           }
         />
         <SettingsRow

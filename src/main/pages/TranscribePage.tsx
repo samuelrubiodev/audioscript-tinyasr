@@ -2,14 +2,14 @@ import { save } from '@tauri-apps/plugin-dialog'
 import { useEffect, useState } from 'react'
 import { useStore } from '@/main/store'
 import { useI18n } from '@/shared/i18n'
-import { formatCmdError, revealPath, transcriptExport } from '@/shared/ipc'
-import { TaskStatus } from '@/shared/types'
+import { DisplayMode, formatCmdError, revealPath, transcriptExport } from '@/shared/ipc'
+import { TaskStatus, TranslationState } from '@/shared/types'
 import { useTranscriptStream } from '@/shared/useTranscriptStream'
 import { Alert } from '@/ui/Alert'
 import { Button } from '@/ui/Button'
+import { ContinuousTranscript } from '@/ui/ContinuousTranscript'
 import { Page } from '@/ui/Page'
 import { Segmented, type SegmentedOption } from '@/ui/Segmented'
-import { SegmentList } from '@/ui/SegmentList'
 import { HistoryView } from './HistoryPage'
 
 function exportStamp(d = new Date()): string {
@@ -19,13 +19,33 @@ function exportStamp(d = new Date()): string {
 
 type TranscriptView = 'live' | 'history'
 
+const DISPLAY_MODE_OPTIONS: SegmentedOption<DisplayMode>[] = [
+  { value: DisplayMode.TranslationOnly, label: 'Traducción', icon: 'translate' },
+  { value: DisplayMode.Bilingual, label: 'Bilingüe', icon: 'overlay' },
+  { value: DisplayMode.OriginalOnly, label: 'Original', icon: 'waveform' },
+]
+
 export function TranscribePage() {
   const { segments, clear } = useTranscriptStream()
-  const { status, clearAll, savedPath, setSavedPath, setError } = useStore()
+  const {
+    status,
+    clearAll,
+    savedPath,
+    setSavedPath,
+    setError,
+    displayMode,
+    setDisplayMode,
+    asrEngine,
+    mtModelTier,
+    sourceLang,
+    targetLang,
+    overlayCfg,
+  } = useStore()
   const { t } = useI18n()
   const [view, setView] = useState<TranscriptView>('live')
   const capturing = status === TaskStatus.Capturing
   const canExport = segments.some((s) => s.state !== 'partial')
+  const translatingCount = segments.filter((s) => s.translationState === TranslationState.Pending).length
 
   useEffect(() => {
     if (capturing) setView('live')
@@ -60,22 +80,52 @@ export function TranscribePage() {
     <Page
       title={t('transcribe.title')}
       fluid
-      actions={<Segmented label={t('transcribe.viewSwitch')} value={view} options={viewOptions} onChange={setView} />}
+      actions={
+        <div className="flex flex-wrap items-center gap-2">
+          {view === 'live' && (
+            <Segmented
+              label="Modo de visualización"
+              value={displayMode}
+              options={DISPLAY_MODE_OPTIONS}
+              onChange={setDisplayMode}
+            />
+          )}
+          <Segmented label={t('transcribe.viewSwitch')} value={view} options={viewOptions} onChange={setView} />
+        </div>
+      }
     >
       {view === 'history' ? (
         <HistoryView />
       ) : (
-        <>
-          <div className="flex items-center gap-2">
+        <div className="flex h-[calc(100vh-14rem)] min-h-[340px] flex-col gap-2.5">
+          <div className="flex flex-wrap items-center gap-2">
             <Button onClick={handleClear} disabled={capturing || segments.length === 0} size="sm">
               {t('common.clear')}
             </Button>
             <Button icon="download" size="sm" disabled={!canExport} onClick={() => void handleExport()}>
               {t('common.export')}
             </Button>
-            <span className="ms-auto font-mono text-[var(--color-ink-2)] text-[0.7rem]">
-              {t('common.segmentCount', { count: segments.length })}
-            </span>
+
+            <div className="ms-auto flex items-center gap-3 font-mono text-[var(--color-ink-2)] text-[0.7rem]">
+              <span className="inline-flex items-center gap-1.5">
+                <span
+                  className={`h-1.5 w-1.5 rounded-full ${
+                    capturing ? 'animate-pulse bg-[var(--color-ok,#22c55e)]' : 'bg-[var(--color-ink-2)] opacity-40'
+                  }`}
+                />
+                ASR: {asrEngine}
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span
+                  className={`h-1.5 w-1.5 rounded-full ${
+                    translatingCount > 0
+                      ? 'animate-pulse bg-[var(--color-accent)]'
+                      : 'bg-[var(--color-ink-2)] opacity-40'
+                  }`}
+                />
+                MT: {mtModelTier} ({sourceLang}→{targetLang})
+              </span>
+            </div>
           </div>
 
           {savedPath && (
@@ -97,20 +147,20 @@ export function TranscribePage() {
             </Alert>
           )}
 
-          <div className="max-h-[62vh] overflow-y-auto rounded-[var(--radius-panel)] border border-[var(--color-border-subtle)] bg-[var(--color-surface-0)] p-4">
-            {segments.length === 0 ? (
-              <p className="py-8 text-center text-[var(--color-ink-2)] text-sm">
-                {capturing ? t('transcribe.emptyCapturing') : t('transcribe.emptyIdle')}
-              </p>
-            ) : (
-              <SegmentList segments={segments} />
-            )}
+          <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-[var(--radius-panel)] border border-[var(--color-border-subtle)] bg-[var(--color-surface-0)]">
+            <ContinuousTranscript
+              segments={segments}
+              mode={displayMode}
+              streaming={capturing}
+              showSpeaker={Boolean(overlayCfg?.showSpeaker)}
+              emptyText={capturing ? t('transcribe.emptyCapturing') : t('transcribe.emptyIdle')}
+            />
           </div>
 
           {!capturing && segments.length > 0 && (
-            <p className="text-[var(--color-ink-2)] text-[0.7rem]">{t('transcribe.keepHint')}</p>
+            <p className="m-0 text-[var(--color-ink-2)] text-[0.7rem]">{t('transcribe.keepHint')}</p>
           )}
-        </>
+        </div>
       )}
     </Page>
   )

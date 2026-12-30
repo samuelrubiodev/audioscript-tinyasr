@@ -12,7 +12,7 @@ use std::path::Path;
 
 use ct2rs::tokenizers::hf::Tokenizer as HfTokenizer;
 
-use crate::config::{base_lang, TranslateConfig, ZhScript};
+use crate::config::{base_lang, ComputeDevice, ComputePrecision, TranslateConfig, ZhScript};
 use crate::i18n::{tf, tr, Key};
 
 #[derive(Debug, thiserror::Error)]
@@ -182,12 +182,46 @@ pub(crate) fn mt_threads() -> usize {
         .unwrap_or(2)
 }
 
+pub(crate) fn resolve_threads(configured: Option<u8>) -> usize {
+    configured
+        .map(|n| (n as usize).clamp(1, 16))
+        .unwrap_or_else(mt_threads)
+}
+
+pub(crate) fn resolve_compute_type(precision: ComputePrecision) -> ct2rs::ComputeType {
+    match precision {
+        ComputePrecision::Auto => ct2rs::ComputeType::DEFAULT,
+        ComputePrecision::Int8 => ct2rs::ComputeType::INT8,
+        ComputePrecision::Int8Float32 => ct2rs::ComputeType::INT8_FLOAT32,
+        ComputePrecision::Float32 => ct2rs::ComputeType::FLOAT32,
+    }
+}
+
+pub(crate) fn validate_compute_device(device: ComputeDevice) -> Result<(), TranslateError> {
+    match device {
+        ComputeDevice::Cpu => Ok(()),
+        ComputeDevice::Cuda => Err(TranslateError::PlatformUnavailable(
+            "CUDA acceleration is not enabled in this CPU build (planned for future GTX 1660 Super / sm_75 support)".into(),
+        )),
+    }
+}
+
 pub trait Translator: Send {
     fn init(&mut self, cfg: &TranslateConfig) -> Result<(), TranslateError>;
 
     fn capabilities(&self) -> TranslateCaps;
 
     fn translate(&mut self, text: &str) -> Result<String, TranslateError>;
+
+    /// Translates `text` using recent preceding confirmed source utterances as context.
+    /// Engines without native context prompting safely fall back to `translate(text)`.
+    fn translate_with_context(
+        &mut self,
+        text: &str,
+        _context: &[String],
+    ) -> Result<String, TranslateError> {
+        self.translate(text)
+    }
 
     fn shutdown(&mut self);
 }

@@ -41,6 +41,10 @@ tauri-plugin-single-instance = "2"
 # 只有 5 个媒体键才会走 CGEventTap（那条路才要权限）。
 tauri-plugin-global-shortcut = "2"
 
+# Primary ASR engine: pure Rust, zero dependencies, Apache-2.0.
+tinyasr = { git = "https://github.com/dkaraush/tinyasr", rev = "c2e03f26442ab2e4b9e14c3919a85eede2f86d84" }
+
+# Secondary / fallback ASR engine (Zipformer / X-ASR / Nemotron / Qwen3-ASR / diarization).
 # ⚠️ 不要换成第三方 `sherpa-rs`——已废弃停维护。
 sherpa-onnx = "1.13"
 

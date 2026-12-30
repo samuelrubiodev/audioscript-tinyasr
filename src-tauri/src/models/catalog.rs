@@ -72,6 +72,7 @@ pub struct DiarizationRequired {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Default)]
 #[serde(rename_all = "kebab-case")]
 pub enum AsrFormat {
+    TinyAsr,
     #[default]
     Transducer,
     Qwen3Asr,
@@ -199,7 +200,8 @@ impl CatalogEntry {
     }
 
     pub fn streaming(&self) -> Option<bool> {
-        self.asr_format().map(|f| f == AsrFormat::Transducer)
+        self.asr_format()
+            .map(|f| matches!(f, AsrFormat::TinyAsr | AsrFormat::Transducer))
     }
 
     pub fn supports_language(&self, lang: &str) -> bool {
@@ -209,6 +211,7 @@ impl CatalogEntry {
 
     pub fn localized_title(&self) -> &str {
         let key = match self.id.as_str() {
+            "asr-tinyasr" => None,
             "asr-builtin" => Some(Key::ModelAsrBuiltinTitle),
             "asr-high-accuracy" => Some(Key::ModelAsrHighTitle),
             "asr-x-asr" => Some(Key::ModelAsrXAsrTitle),
@@ -290,6 +293,7 @@ pub fn validate(c: &Catalog) -> Result<(), String> {
             .as_ref()
             .is_some_and(|archive| archive.format == ArchiveFormat::Raw);
         if !m.bundled
+            && m.downloadable
             && !raw_archive
             && m.install.directions.is_empty()
             && m.install.archive_roots.is_empty()
@@ -302,6 +306,16 @@ pub fn validate(c: &Catalog) -> Result<(), String> {
         }
         if let Some(asr) = &m.required.asr {
             match asr.format {
+                AsrFormat::TinyAsr => {
+                    if !asr.files.iter().any(|f| f.ends_with(".tzf"))
+                        || !asr.files.iter().any(|f| f == "silero_vad.onnx")
+                    {
+                        return Err(format!(
+                            "model {} TinyASR entry must declare a .tzf model and silero_vad.onnx",
+                            m.id
+                        ));
+                    }
+                }
                 AsrFormat::Transducer => {
                     if asr.encoder.is_none() || asr.decoder.is_none() || asr.joiner.is_none() {
                         return Err(format!("model {} is missing encoder/decoder/joiner", m.id));

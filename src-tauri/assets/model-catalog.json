@@ -2,6 +2,44 @@
   "version": 1,
   "models": [
     {
+      "id": "asr-tinyasr",
+      "kind": "asr",
+      "tier": "tinyasr",
+      "title": "TinyASR (en/es/it/pt)",
+      "description": "Primary streaming + full-context second-pass INT4 recognizer with built-in Silero VAD and end-of-turn head (Apache-2.0).",
+      "bundled": false,
+      "downloadable": false,
+      "multilingual": true,
+      "languages": ["en", "es", "it", "pt"],
+      "install": {
+        "dir": "asr-tinyasr"
+      },
+      "required": {
+        "asr": {
+          "format": "tiny-asr",
+          "files": ["en-es-it-pt.tzf", "silero_vad.onnx"]
+        }
+      },
+      "sizes": { "installedBytes": 42000000 },
+      "licenses": [
+        {
+          "component": "TelegramMessenger/TinyASR (en-es-it-pt INT4 Zipformer2/Zapformer)",
+          "license": "Apache-2.0",
+          "licenseUrl": "https://www.apache.org/licenses/LICENSE-2.0",
+          "requiresAttribution": true,
+          "attribution": "TelegramMessenger / dkaraush (tinyasr)"
+        },
+        {
+          "component": "Silero VAD",
+          "license": "MIT",
+          "licenseUrl": "https://github.com/snakers4/silero-vad/blob/master/LICENSE",
+          "requiresAttribution": false,
+          "attribution": "Silero Team"
+        }
+      ],
+      "sourceUrl": "https://huggingface.co/TelegramMessenger/TinyASR"
+    },
+    {
       "id": "asr-builtin",
       "kind": "asr",
       "tier": "builtin",

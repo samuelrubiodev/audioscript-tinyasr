@@ -7,7 +7,26 @@ export interface AppRef {
 	name: string;
 }
 
+export enum ComputeDevice {
+	Cpu = "cpu",
+	Cuda = "cuda",
+}
+
+export enum ComputePrecision {
+	Auto = "auto",
+	Int8 = "int8",
+	Int8Float32 = "int8-float32",
+	Float32 = "float32",
+}
+
+export enum DisplayMode {
+	TranslationOnly = "translationOnly",
+	Bilingual = "bilingual",
+	OriginalOnly = "originalOnly",
+}
+
 export enum EngineType {
+	TinyAsr = "tinyasr",
 	LocalStreaming = "local-streaming",
 	LocalWhisper = "local-whisper",
 	MacNative = "mac-native",
@@ -32,6 +51,9 @@ export interface AsrConfig {
 	modelDir?: string;
 	remoteApi?: RemoteApiConfig;
 	endpoint: EndpointConfig;
+	device?: ComputeDevice;
+	maxThreads?: number;
+	lowCpu?: boolean;
 }
 
 export interface AudioProcessInfo {
@@ -289,6 +311,7 @@ export interface WindowGeometry {
 }
 
 export enum AsrModelTier {
+	TinyAsr = "tinyasr",
 	Builtin = "builtin",
 	HighAccuracy = "high-accuracy",
 	XAsr = "x-asr",
@@ -328,6 +351,13 @@ export interface Preferences {
 	analyticsEnabled: boolean;
 	mklEnabled: boolean;
 	debugDump: boolean;
+	displayMode: DisplayMode;
+	computeDevice: ComputeDevice;
+	computePrecision: ComputePrecision;
+	asrThreads?: number;
+	mtThreads?: number;
+	contextWindow: number;
+	mergePauseMs: number;
 }
 
 export interface PrefsPatch {
@@ -347,9 +377,17 @@ export interface PrefsPatch {
 	sidebarVisible?: boolean;
 	onboardingDone?: boolean;
 	asrModelTier?: AsrModelTier;
+	mtModelTier?: MtModelTier;
 	analyticsEnabled?: boolean;
 	mklEnabled?: boolean;
 	debugDump?: boolean;
+	displayMode?: DisplayMode;
+	computeDevice?: ComputeDevice;
+	computePrecision?: ComputePrecision;
+	asrThreads?: number;
+	mtThreads?: number;
+	contextWindow?: number;
+	mergePauseMs?: number;
 }
 
 export interface TranslateConfig {
@@ -359,6 +397,59 @@ export interface TranslateConfig {
 	zhScript: ZhScript;
 	modelDir?: string;
 	mtModelTier: MtModelTier;
+	device?: ComputeDevice;
+	precision?: ComputePrecision;
+	maxThreads?: number;
+	contextWindow?: number;
+}
+
+export interface PlaygroundTranslateRequest {
+	text: string;
+	sourceLang: string;
+	targetLang: string;
+	mtModelTier?: MtModelTier;
+	precision?: ComputePrecision;
+	device?: ComputeDevice;
+	maxThreads?: number;
+	context?: string[];
+	useGlossary?: boolean;
+	zhScript?: ZhScript;
+}
+
+export interface PlaygroundTranslateResponse {
+	translation: string;
+	latencyMs: number;
+	promptChars: number;
+	outputChars: number;
+	modelTier: string;
+	precision: string;
+	device: string;
+	threads: number;
+	contextUsed: number;
+}
+
+export interface AsrCompareRequest {
+	audioPath: string;
+	sourceLang: string;
+	engines?: string[];
+	asrThreads?: number;
+}
+
+export interface AsrEngineResult {
+	engine: string;
+	available: boolean;
+	error?: string;
+	text: string;
+	elapsedMs: number;
+	rtf?: number;
+	segments: number;
+	peakRssMb?: number;
+}
+
+export interface AsrCompareResponse {
+	audioPath: string;
+	audioDurationMs: number;
+	results: AsrEngineResult[];
 }
 
 export interface SessionConfig {

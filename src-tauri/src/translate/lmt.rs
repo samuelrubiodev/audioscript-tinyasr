@@ -3,14 +3,15 @@ use std::path::{Path, PathBuf};
 use ct2rs::tokenizers::hf::Tokenizer as HfTokenizer;
 
 use super::{
-    apply_zh_script, load_hf_tokenizer, mt_threads, warm_text, TranslateCaps, TranslateError,
-    Translator,
+    apply_zh_script, load_hf_tokenizer, resolve_compute_type, resolve_threads,
+    validate_compute_device, warm_text, TranslateCaps, TranslateError, Translator,
 };
 use crate::config::{base_lang, MtModelTier, TranslateConfig, ZhScript};
 use crate::i18n::{tr, Key};
 use crate::models::catalog::{self, CatalogEntry};
 
 const MAX_NEW_TOKENS: usize = 256;
+const MAX_CONTEXT_CHARS: usize = 280;
 const SPECIAL_TOKENS: [&str; 3] = ["<|im_end|>", "<|im_start|>", "<|endoftext|>"];
 
 pub struct LmtTranslator {
@@ -81,16 +82,58 @@ fn lmt_language(lang: &str) -> Option<&'static str> {
     })
 }
 
+fn flatten_line(text: &str) -> String {
+    text.replace(['\r', '\n'], " ").trim().to_owned()
+}
+
 fn build_prompt(source_name: &str, target_name: &str, text: &str) -> String {
-    let text = if text.contains(['\r', '\n']) {
-        std::borrow::Cow::Owned(text.replace(['\r', '\n'], " "))
-    } else {
-        std::borrow::Cow::Borrowed(text)
-    };
+    build_prompt_with_context(source_name, target_name, text, &[])
+}
+
+fn build_prompt_with_context(
+    source_name: &str,
+    target_name: &str,
+    text: &str,
+    context: &[String],
+) -> String {
+    let body = flatten_line(text);
+    // Keep the canonical LMT-60 SFT prompt when no context is provided.
+    let usable_ctx: Vec<String> = context
+        .iter()
+        .map(|s| flatten_line(s))
+        .filter(|s| !s.is_empty())
+        .collect();
+    if usable_ctx.is_empty() {
+        return format!(
+            "<|im_start|>user\nTranslate the following text from {source_name} into {target_name}:\n\
+             {source_name}: {body}\n{target_name}:<|im_end|>\n<|im_start|>assistant\n"
+        );
+    }
+
+    // Bound context length strictly so CPU latency stays predictable.
+    let mut kept = Vec::new();
+    let mut budget = MAX_CONTEXT_CHARS;
+    for sentence in usable_ctx.iter().rev() {
+        let len = sentence.chars().count();
+        if len > budget {
+            break;
+        }
+        budget -= len;
+        kept.push(sentence.as_str());
+    }
+    kept.reverse();
+    if kept.is_empty() {
+        return format!(
+            "<|im_start|>user\nTranslate the following text from {source_name} into {target_name}:\n\
+             {source_name}: {body}\n{target_name}:<|im_end|>\n<|im_start|>assistant\n"
+        );
+    }
+
+    let ctx_block = kept.join(" ");
     format!(
-        "<|im_start|>user\nTranslate the following text from {source_name} into {target_name}:\n\
-         {source_name}: {}\n{target_name}:<|im_end|>\n<|im_start|>assistant\n",
-        text.trim()
+        "<|im_start|>user\nTranslate only the final {source_name} line into {target_name} using the prior context for consistency.\n\
+         Context: {ctx_block}\n\
+         {source_name}: {body}\n{target_name}:<|im_end|>\n<|im_start|>assistant\n"
     )
 }
 
@@ -113,7 +156,7 @@ impl LmtTranslator {
         Self {
             engine: None,
             source_name: "English",
-            target_name: "Chinese",
+            target_name: "Spanish",
             zh_script: ZhScript::Simplified,
             model_root,
             caps,
@@ -142,6 +185,8 @@ impl LmtTranslator {
 
 impl Translator for LmtTranslator {
     fn init(&mut self, cfg: &TranslateConfig) -> Result<(), TranslateError> {
+        validate_compute_device(cfg.device)?;
+
         let (source_name, target_name) = match (
             lmt_language(&cfg.source_lang),
             lmt_language(&cfg.target_lang),
@@ -162,11 +207,22 @@ impl Translator for LmtTranslator {
         let dir = self.model_root.clone();
         self.check_model_dir(&dir)?;
 
+        let compute_type = resolve_compute_type(cfg.precision);
+        let threads = resolve_threads(cfg.max_threads);
         let config = ct2rs::Config {
-            compute_type: ct2rs::ComputeType::INT8_FLOAT32,
-            num_threads_per_replica: mt_threads(),
+            compute_type,
+            num_threads_per_replica: threads,
             ..Default::default()
         };
+        tracing::info!(
+            model = %self.entry.id,
+            device = cfg.device.as_str(),
+            precision = cfg.precision.as_str(),
+            threads,
+            source = source_name,
+            target = target_name,
+            "initializing LMT-60 translator"
+        );
         let tok = LmtTokenizer::load(&dir)?;
         let engine = ct2rs::Generator::with_tokenizer(&dir, tok, &config)
             .map_err(|e| TranslateError::ModelLoad(format!("{}: {e}", dir.display())))?;
@@ -188,9 +244,17 @@ impl Translator for LmtTranslator {
     }
 
     fn translate(&mut self, text: &str) -> Result<String, TranslateError> {
+        self.translate_with_context(text, &[])
+    }
+
+    fn translate_with_context(
+        &mut self,
+        text: &str,
+        context: &[String],
+    ) -> Result<String, TranslateError> {
         let engine = self.engine.as_ref().ok_or(TranslateError::NotInitialized)?;
 
-        let prompt = build_prompt(self.source_name, self.target_name, text);
+        let prompt = build_prompt_with_context(self.source_name, self.target_name, text, context);
         let options = ct2rs::GenerationOptions {
             beam_size: 1,
             max_length: MAX_NEW_TOKENS,

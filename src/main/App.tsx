@@ -20,6 +20,7 @@ import { DictionaryPage } from './pages/DictionaryPage'
 import { GeneralPage } from './pages/GeneralPage'
 import { ModelsPage } from './pages/ModelsPage'
 import { OverlayPage } from './pages/OverlayPage'
+import { PlaygroundPage } from './pages/PlaygroundPage'
 import { TranscribePage } from './pages/TranscribePage'
 import { TranslatePage } from './pages/TranslatePage'
 import { StoreProvider, useStore } from './store'
@@ -176,6 +177,8 @@ function PageSwitch({ page, onOpenPermissions, focusPermissions, onFocusPermissi
       return <DictionaryPage />
     case 'overlay':
       return <OverlayPage />
+    case 'playground':
+      return <PlaygroundPage />
     case 'general':
       return <GeneralPage focusPermissions={focusPermissions} onFocusPermissionsHandled={onFocusPermissionsHandled} />
     case 'models':

@@ -19,6 +19,7 @@
     "icons": "node scripts/make-icons.mjs",
     "clean:dmg": "bash scripts/clean-dmg.sh",
     "fetch:model": "node scripts/fetch-model.mjs",
+    "fetch:tinyasr": "node scripts/fetch-tinyasr.mjs",
     "fetch:model:high": "node scripts/fetch-model.mjs --model high --print-catalog",
     "fetch:mt": "node scripts/fetch-mt-model.mjs",
     "fetch:mt:multi": "node scripts/fetch-mt-model.mjs --multilingual",

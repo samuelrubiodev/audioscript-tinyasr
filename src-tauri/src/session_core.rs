@@ -1,4 +1,5 @@
 use crate::language_guard::{segment_mismatched, LanguageAlert, LanguageGuard};
+use crate::segment_manager::{SegmentManager, SegmentManagerConfig};
 use crate::transcript::{
     SegmentState, StoreError, TranscriptSegment, TranscriptStore, TranslationState,
 };
@@ -8,6 +9,8 @@ use crate::translate::queue::Job;
 pub struct CoreConfig {
     pub source_lang: String,
     pub translate_enabled: bool,
+    pub merge_pause_ms: u64,
+    pub context_window: usize,
 }
 
 impl Default for CoreConfig {
@@ -15,6 +18,8 @@ impl Default for CoreConfig {
         Self {
             source_lang: "en".into(),
             translate_enabled: false,
+            merge_pause_ms: 1_200,
+            context_window: 2,
         }
     }
 }
@@ -31,6 +36,7 @@ pub struct SessionCore {
     cfg: CoreConfig,
     store: TranscriptStore,
     guard: LanguageGuard,
+    segment_mgr: SegmentManager,
 }
 
 impl Default for SessionCore {
@@ -42,27 +48,40 @@ impl Default for SessionCore {
 impl SessionCore {
     pub fn new(cfg: CoreConfig) -> Self {
         let guard = LanguageGuard::new(&cfg.source_lang);
+        let segment_mgr = SegmentManager::new(SegmentManagerConfig {
+            merge_pause_ms: cfg.merge_pause_ms,
+            context_window: cfg.context_window,
+            ..Default::default()
+        });
         Self {
             cfg,
             store: TranscriptStore::new(),
             guard,
+            segment_mgr,
         }
     }
 
     pub fn rearm(&mut self, cfg: CoreConfig) {
         self.guard = LanguageGuard::new(&cfg.source_lang);
+        self.segment_mgr.rearm(SegmentManagerConfig {
+            merge_pause_ms: cfg.merge_pause_ms,
+            context_window: cfg.context_window,
+            ..Default::default()
+        });
         self.cfg = cfg;
     }
 
     pub fn clear(&mut self) {
         self.store = TranscriptStore::new();
         self.guard = LanguageGuard::new(&self.cfg.source_lang);
+        self.segment_mgr.reset();
     }
 
     pub fn restore(&mut self, segments: Vec<TranscriptSegment>) {
         self.store = TranscriptStore::new();
         let _ = self.store.apply(segments);
         self.guard = LanguageGuard::new(&self.cfg.source_lang);
+        self.segment_mgr.reset();
     }
 
     pub fn snapshot(&self) -> Vec<TranscriptSegment> {
@@ -88,7 +107,8 @@ impl SessionCore {
     ) -> Result<CoreOutcome, StoreError> {
         let mut changed = self.store.apply(deltas)?;
         let mut alert = None;
-        let mut translate_ids = Vec::new();
+        let mut jobs = Vec::new();
+        let mut pending_ids = Vec::new();
 
         for seg in &changed {
             if !seg.state.is_frozen() {
@@ -103,22 +123,17 @@ impl SessionCore {
                 && seg.translation_state == TranslationState::Idle
                 && !segment_mismatched(&seg.text, &self.cfg.source_lang)
             {
-                translate_ids.push(seg.id.clone());
+                let ready = self.segment_mgr.push_final(seg, audio_ms);
+                for job in ready {
+                    pending_ids.push(job.segment_id.clone());
+                    jobs.push(job);
+                }
             }
         }
 
-        let mut jobs = Vec::new();
-        if !translate_ids.is_empty() {
-            let marked = self.store.mark_pending_translation(&translate_ids);
+        if !pending_ids.is_empty() {
+            let marked = self.store.mark_pending_translation(&pending_ids);
             changed.extend(marked);
-            for id in translate_ids {
-                if let Some(seg) = self.store.get(&id) {
-                    jobs.push(Job {
-                        segment_id: id,
-                        text: seg.text.clone(),
-                    });
-                }
-            }
         }
 
         let persisted = changed
@@ -135,6 +150,43 @@ impl SessionCore {
         })
     }
 
+    /// Flushes any short unpunctuated fragment whose wait or pause window elapsed.
+    pub fn flush_expired(&mut self, audio_ms: u64) -> CoreOutcome {
+        if !self.cfg.translate_enabled {
+            return CoreOutcome::default();
+        }
+        let jobs = self.segment_mgr.flush_expired(audio_ms);
+        self.mark_jobs_pending(jobs)
+    }
+
+    /// Flushes all buffered fragments unconditionally (called when stopping a session).
+    pub fn flush_pending(&mut self) -> CoreOutcome {
+        if !self.cfg.translate_enabled {
+            return CoreOutcome::default();
+        }
+        let jobs = self.segment_mgr.flush_all();
+        self.mark_jobs_pending(jobs)
+    }
+
+    fn mark_jobs_pending(&mut self, jobs: Vec<Job>) -> CoreOutcome {
+        if jobs.is_empty() {
+            return CoreOutcome::default();
+        }
+        let ids: Vec<String> = jobs.iter().map(|j| j.segment_id.clone()).collect();
+        let changed = self.store.mark_pending_translation(&ids);
+        let persisted = changed
+            .iter()
+            .filter(|s| s.is_persistable())
+            .cloned()
+            .collect();
+        CoreOutcome {
+            changed,
+            jobs,
+            persisted,
+            language_alert: None,
+        }
+    }
+
     pub fn on_speaker(&mut self, segment_id: &str, speaker: &str) -> Option<TranscriptSegment> {
         self.store.set_speaker(segment_id, speaker).ok().flatten()
     }
@@ -144,6 +196,21 @@ impl SessionCore {
         segment_id: &str,
         result: Result<String, String>,
     ) -> CoreOutcome {
+        self.on_translation_sequenced(0, segment_id, result)
+    }
+
+    /// Applies a translation result only if its monotonic sequence number is not
+    /// stale relative to previously applied translations (prevents out-of-order UI).
+    pub fn on_translation_sequenced(
+        &mut self,
+        seq: u64,
+        segment_id: &str,
+        result: Result<String, String>,
+    ) -> CoreOutcome {
+        if !self.segment_mgr.accept_seq(seq) {
+            tracing::warn!(seq, id = segment_id, "discarded stale out-of-order translation result");
+            return CoreOutcome::default();
+        }
         match self.store.set_translation(segment_id, result) {
             Ok(seg) => {
                 let persisted = vec![seg.clone()];
@@ -200,6 +267,8 @@ mod tests {
         SessionCore::new(CoreConfig {
             source_lang: "en".into(),
             translate_enabled: true,
+            merge_pause_ms: 1_200,
+            context_window: 2,
         })
     }
 
@@ -221,7 +290,7 @@ mod tests {
             .apply_deltas(
                 vec![seg(
                     "a",
-                    "hello world this is a test",
+                    "hello world this is a test.",
                     SegmentState::Final,
                     2,
                 )],

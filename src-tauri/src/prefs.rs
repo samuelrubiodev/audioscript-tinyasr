@@ -123,7 +123,7 @@ mod tests {
 
     #[test]
     fn partial_config_keeps_known_fields() {
-        let p = parse(r#"{"sourceLang":"zh"}"#).unwrap();
+        let p = parse(r#"{"asrModelTier":"builtin","sourceLang":"zh"}"#).unwrap();
         assert_eq!(p.source_lang, "zh");
         assert_eq!(p.audio_source, "loopback", "未提供的字段应回落默认");
     }
@@ -157,6 +157,7 @@ mod tests {
             device_id: Some("dev-42".into()),
             translate_engine: TranslateEngine::Off,
             asr_engine: crate::config::EngineType::LocalStreaming,
+            asr_model_tier: crate::config::AsrModelTier::Builtin,
             source_lang: "zh".into(),
             target_lang: "en".into(),
             ..Default::default()
@@ -167,8 +168,8 @@ mod tests {
 
     #[test]
     fn source_lang_derivation_survives_roundtrip() {
-        let p = parse(r#"{"sourceLang":"zh"}"#).unwrap();
-        assert_eq!(p.target_lang, "en");
+        let p = parse(r#"{"sourceLang":"en"}"#).unwrap();
+        assert_eq!(p.target_lang, "es");
     }
 
     fn temp_path(tag: &str) -> PathBuf {
@@ -224,6 +225,7 @@ mod tests {
             analytics_enabled: false,
             mkl_enabled: false,
             debug_dump: true,
+            ..Default::default()
         };
 
         save_to(&path, &p).expect("写入应成功（含创建父目录）");
@@ -262,8 +264,8 @@ mod tests {
             audio_source: "mic".into(),
             device_id: None,
             translate_engine: TranslateEngine::Mock,
-            source_lang: "zh".into(),
-            target_lang: "en".into(),
+            source_lang: "en".into(),
+            target_lang: "es".into(),
             ..Default::default()
         };
 

@@ -140,10 +140,21 @@ pub fn translate_with_glossary(
     target_lang: &str,
     text: &str,
 ) -> Result<String, TranslateError> {
+    translate_with_glossary_and_context(translator, store, source_lang, target_lang, text, &[])
+}
+
+pub fn translate_with_glossary_and_context(
+    translator: &mut dyn Translator,
+    store: &GlossaryStore,
+    source_lang: &str,
+    target_lang: &str,
+    text: &str,
+    context: &[String],
+) -> Result<String, TranslateError> {
     let terms = store.load();
     let matches = match_terms(text, &terms, source_lang, target_lang);
     if matches.is_empty() {
-        return translator.translate(text);
+        return translator.translate_with_context(text, context);
     }
 
     let mut prefix = "GLOSSARY".to_owned();
@@ -162,7 +173,7 @@ pub fn translate_with_glossary(
     }
     protected.push_str(&text[cursor..]);
 
-    match translator.translate(&protected) {
+    match translator.translate_with_context(&protected, context) {
         Ok(output)
             if replacements
                 .iter()
@@ -178,13 +189,13 @@ pub fn translate_with_glossary(
             tracing::warn!(
                 "glossary placeholders were not preserved by the translator; falling back to plain translation"
             );
-            translator.translate(text)
+            translator.translate_with_context(text, context)
         }
         Err(e) => {
             tracing::warn!(
                 "glossary-protected translation failed ({e}); retrying without glossary"
             );
-            translator.translate(text)
+            translator.translate_with_context(text, context)
         }
     }
 }

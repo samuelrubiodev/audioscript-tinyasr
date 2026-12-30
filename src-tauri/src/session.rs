@@ -105,6 +105,9 @@ struct TranslatorKey {
     target_lang: String,
     zh_script: ZhScript,
     model_dir: Option<PathBuf>,
+    device: crate::config::ComputeDevice,
+    precision: crate::config::ComputePrecision,
+    max_threads: Option<u8>,
 }
 
 struct CachedTranslator {
@@ -130,6 +133,9 @@ fn translator_key(
         target_lang: cfg.target_lang.clone(),
         zh_script: cfg.zh_script,
         model_dir,
+        device: cfg.device,
+        precision: cfg.precision,
+        max_threads: cfg.max_threads,
     })
 }
 
@@ -154,6 +160,15 @@ fn evict_translator() {
             .expect("translator mutex poisoned")
             .shutdown();
     }
+}
+
+/// Returns the shared cached translator instance so live sessions and the
+/// Translation Playground never load duplicate model weights into memory.
+pub(crate) fn shared_translator(
+    roots: &paths::ModelSearchRoots,
+    cfg: &TranslateConfig,
+) -> Result<Arc<Mutex<Box<dyn Translator>>>, String> {
+    translator_for(roots, cfg).map_err(|e| e.to_string())
 }
 
 fn translator_for(
@@ -389,19 +404,20 @@ pub fn init_translate_worker() -> Result<(), String> {
                 while let Some(job) = queue.pop_blocking() {
                     let result = {
                         let mut guard = translator.lock().expect("translator mutex poisoned");
-                        crate::translate::glossary::translate_with_glossary(
+                        crate::translate::glossary::translate_with_glossary_and_context(
                             &mut **guard,
                             &glossary,
                             &source_lang,
                             &target_lang,
                             &job.text,
+                            &job.context,
                         )
                         .map_err(|e| e.to_string())
                     };
 
                     let outcome = {
                         let mut session = core.lock().expect("session core mutex poisoned");
-                        session.on_translation(&job.segment_id, result)
+                        session.on_translation_sequenced(job.seq, &job.segment_id, result)
                     };
 
                     let Some(seg) = outcome.changed.into_iter().next() else {
@@ -633,6 +649,53 @@ pub fn start(
         .ok_or_else(|| CmdError::Failed(tf(Key::SessionLibraryDirMissing, &[])))?;
 
     let (mut engine, engine_cfg): (Box<dyn AsrEngine>, AsrConfig) = match cfg.asr.engine_type {
+        EngineType::TinyAsr => {
+            let asr_entry = catalog::asr_entry(AsrModelTier::TinyAsr);
+            let asr_dir = if let Some(custom) = cfg
+                .asr
+                .model_dir
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                let dir = dunce::simplified(std::path::Path::new(custom)).to_path_buf();
+                if !dir.is_dir() {
+                    return Err(
+                        tf(Key::SessionCustomAsrMissing, &[&dir.display().to_string()]).into(),
+                    );
+                }
+                dir
+            } else {
+                let resolved = paths::locate_asr(&roots, AsrModelTier::TinyAsr)?;
+                tracing::info!(
+                    via = resolved.via.as_str(),
+                    path = %resolved.path.display(),
+                    "session using primary TinyASR engine"
+                );
+                let missing = paths::missing_asr_files(&resolved.path, asr_entry)?;
+                if !missing.is_empty() {
+                    return Err(format!(
+                        "TinyASR model files missing in {}: {} (run `node scripts/fetch-tinyasr.mjs`)",
+                        resolved.path.display(),
+                        missing.join(", ")
+                    )
+                    .into());
+                }
+                resolved.path
+            };
+            let engine_cfg = AsrConfig {
+                model_dir: Some(asr_dir.to_string_lossy().into_owned()),
+                source_lang: cfg.translate.source_lang.clone(),
+                max_threads: prefs.asr_threads.or(cfg.asr.max_threads),
+                ..cfg.asr.clone()
+            };
+            let engine = crate::asr::tinyasr_engine::TinyAsrAdapter::new().with_options(
+                engine_cfg.max_threads.map(|n| n as usize),
+                tinyasr::DEFAULT_BEAM,
+                engine_cfg.low_cpu,
+            );
+            (Box::new(engine), engine_cfg)
+        }
         EngineType::MacNative => {
             let engine_cfg = AsrConfig {
                 model_dir: None,
@@ -693,6 +756,13 @@ pub fn start(
             };
 
             let engine: Box<dyn AsrEngine> = match asr_entry.asr_format() {
+                Some(catalog::AsrFormat::TinyAsr) => Box::new(
+                    crate::asr::tinyasr_engine::TinyAsrAdapter::new().with_options(
+                        prefs.asr_threads.map(|n| n as usize),
+                        tinyasr::DEFAULT_BEAM,
+                        cfg.asr.low_cpu,
+                    ),
+                ),
                 Some(catalog::AsrFormat::Transducer) => {
                     Box::new(crate::asr::streaming::StreamingAdapter::new(asr_entry))
                 }
@@ -727,7 +797,14 @@ pub fn start(
 
     let engine: Arc<Mutex<Box<dyn AsrEngine>>> = Arc::new(Mutex::new(engine));
 
-    let translator = translator_for(&roots, &cfg.translate)?;
+    let effective_translate = TranslateConfig {
+        device: prefs.compute_device,
+        precision: prefs.compute_precision,
+        max_threads: prefs.mt_threads.or(cfg.translate.max_threads),
+        context_window: prefs.context_window,
+        ..cfg.translate.clone()
+    };
+    let translator = translator_for(&roots, &effective_translate)?;
 
     let translate_enabled = cfg.translate.engine != TranslateEngine::Off;
     let meta = MarkdownMeta {
@@ -769,6 +846,8 @@ pub fn start(
         *core = SessionCore::new(CoreConfig {
             source_lang: cfg.translate.source_lang.clone(),
             translate_enabled,
+            merge_pause_ms: prefs.merge_pause_ms as u64,
+            context_window: prefs.context_window as usize,
         });
     }
     let queue = Arc::new(JobQueue::new(TRANSLATE_QUEUE_CAPACITY));
@@ -973,7 +1052,7 @@ pub fn start(
             }
         }
 
-        let (audio_alert, outcome) = {
+        let (audio_alert, outcome, expired_outcome) = {
             let mut core = core_for_sink
                 .lock()
                 .expect("session core mutex poisoned");
@@ -983,12 +1062,32 @@ pub fn start(
             } else {
                 Some(core.apply_deltas(deltas, audio_ms))
             };
-            (audio_alert, outcome)
+            let expired = core.flush_expired(audio_ms);
+            (audio_alert, outcome, expired)
         };
         if let Some(alert) = &audio_alert {
             report_language_alert(alert, &events_for_sink, &recorder_for_sink);
         }
+        for job in expired_outcome.jobs {
+            if let Some(d) = queue_for_sink.push(job) {
+                tracing::warn!(
+                    dropped_ms = d.segment_id,
+                    "translation queue overflowed; dropped oldest job"
+                );
+            }
+        }
+        if !expired_outcome.changed.is_empty() {
+            for seg in &expired_outcome.changed {
+                recorder_for_sink.segment(seg);
+            }
+            pending.extend(expired_outcome.changed);
+        }
         let Some(outcome) = outcome else {
+            if last_emit.elapsed() >= EMIT_INTERVAL && !pending.is_empty() {
+                let batch = coalesce(std::mem::take(&mut pending));
+                let _ = events_for_sink.send(UiEvent::Segments(batch));
+                last_emit = Instant::now();
+            }
             return;
         };
         let outcome = match outcome {

@@ -5,6 +5,8 @@ import { withTimeout } from './timeout'
 import type {
   AnalyticsTier,
   AppRef,
+  AsrCompareRequest,
+  AsrCompareResponse,
   AudioProcessInfo,
   AudioStatus,
   EndpointConfig,
@@ -21,6 +23,8 @@ import type {
   ModelsList,
   OverlayConfig,
   PermissionSnapshot,
+  PlaygroundTranslateRequest,
+  PlaygroundTranslateResponse,
   Preferences,
   PrefsPatch,
   SessionInfo,
@@ -32,10 +36,14 @@ import type {
 } from './types'
 import {
   AudioSourceKind,
+  ComputeDevice,
+  ComputePrecision,
+  DisplayMode,
   EngineType,
   Language,
   MicPermission,
   ModelPhase,
+  MtModelTier,
   type OverlayMode,
   SystemAudioVerdict,
   Theme,
@@ -45,6 +53,8 @@ import {
 
 export type {
   AppRef,
+  AsrCompareRequest,
+  AsrCompareResponse,
   AudioProcessInfo,
   AudioStatus,
   InputDevice,
@@ -57,6 +67,8 @@ export type {
   ModelsList,
   OverlayConfig,
   PermissionSnapshot,
+  PlaygroundTranslateRequest,
+  PlaygroundTranslateResponse,
   Preferences,
   PrefsPatch,
   SpeakerSummary,
@@ -65,10 +77,14 @@ export type {
 }
 export {
   AudioSourceKind,
+  ComputeDevice,
+  ComputePrecision,
+  DisplayMode,
   EngineType,
   Language,
   MicPermission,
   ModelPhase,
+  MtModelTier,
   SystemAudioVerdict,
   Theme,
   TranslateEngine,
@@ -96,6 +112,7 @@ export const EVENT = {
   modelsProgress: 'models://progress',
   updateProgress: 'update://progress',
   locale: 'app://locale',
+  displayMode: 'display://mode',
 } as const
 
 export function on<T>(event: string, handler: (payload: T) => void): Promise<UnlistenFn> {
@@ -185,10 +202,12 @@ export function sessionStart(
   devices: SessionDevices = {},
   translate: TranslateEngine = TranslateEngine.LocalNmt,
   sourceLang = 'en',
-  targetLang = 'zh',
+  targetLang = 'es',
   zhScript: ZhScript = ZhScript.Simplified,
   source: AudioSourceKind = AudioSourceKind.Loopback,
   recordAudio = false,
+  asrEngine: EngineType = EngineType.TinyAsr,
+  mtModelTier: MtModelTier = MtModelTier.LmtFast,
 ): Promise<TaskStatus> {
   return call<TaskStatus>('session_start', {
     device: devices.appTargets?.length ? null : devices.device || null,
@@ -197,8 +216,19 @@ export function sessionStart(
     appTargets: devices.appTargets ?? [],
     source,
     recordAudio,
-    config: { translate: { engine: translate, sourceLang, targetLang, zhScript } },
+    config: {
+      asr: { engineType: asrEngine, sourceLang, targetLang },
+      translate: { engine: translate, sourceLang, targetLang, zhScript, mtModelTier },
+    },
   })
+}
+
+export function playgroundTranslate(request: PlaygroundTranslateRequest): Promise<PlaygroundTranslateResponse> {
+  return call<PlaygroundTranslateResponse>('playground_translate', { request })
+}
+
+export function playgroundCompareAsr(request: AsrCompareRequest): Promise<AsrCompareResponse> {
+  return call<AsrCompareResponse>('playground_compare_asr', { request })
 }
 
 export function audioDevices(source: AudioSourceKind = AudioSourceKind.Loopback): Promise<InputDevice[]> {
