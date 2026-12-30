@@ -1,5 +1,6 @@
 use std::collections::VecDeque;
 use std::sync::{Condvar, Mutex};
+use std::time::Instant;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Job {
@@ -15,8 +16,13 @@ pub struct Job {
     pub context: Vec<String>,
 }
 
+struct QueuedJob {
+    job: Job,
+    enqueued_at: Instant,
+}
+
 struct Inner {
-    items: VecDeque<Job>,
+    items: VecDeque<QueuedJob>,
     closed: bool,
 }
 
@@ -45,12 +51,15 @@ impl JobQueue {
         }
 
         let dropped = if g.items.len() >= self.capacity {
-            g.items.pop_front()
+            g.items.pop_front().map(|q| q.job)
         } else {
             None
         };
 
-        g.items.push_back(job);
+        g.items.push_back(QueuedJob {
+            job,
+            enqueued_at: Instant::now(),
+        });
         drop(g);
         self.ready.notify_one();
         dropped
@@ -59,11 +68,43 @@ impl JobQueue {
     pub fn pop_blocking(&self) -> Option<Job> {
         let mut g = self.inner.lock().expect("job queue mutex poisoned");
         loop {
-            if let Some(job) = g.items.pop_front() {
-                return Some(job);
+            if let Some(item) = g.items.pop_front() {
+                return Some(item.job);
             }
             if g.closed {
                 return None;
+            }
+            g = self.ready.wait(g).expect("job queue mutex poisoned");
+        }
+    }
+
+    /// Blocks until at least one job is queued (or the queue closes), then
+    /// immediately drains up to `max_batch` already-queued jobs with zero extra wait.
+    pub fn pop_batch_blocking(&self, max_batch: usize) -> Vec<Job> {
+        self.pop_batch_timed_blocking(max_batch)
+            .into_iter()
+            .map(|(job, _)| job)
+            .collect()
+    }
+
+    /// Same as `pop_batch_blocking`, also returning the instant each job was enqueued
+    /// so the worker can measure queue wait and end-to-end streaming latency.
+    pub fn pop_batch_timed_blocking(&self, max_batch: usize) -> Vec<(Job, Instant)> {
+        let limit = max_batch.max(1);
+        let mut g = self.inner.lock().expect("job queue mutex poisoned");
+        loop {
+            if !g.items.is_empty() {
+                let count = g.items.len().min(limit);
+                let mut batch = Vec::with_capacity(count);
+                for _ in 0..count {
+                    if let Some(item) = g.items.pop_front() {
+                        batch.push((item.job, item.enqueued_at));
+                    }
+                }
+                return batch;
+            }
+            if g.closed {
+                return Vec::new();
             }
             g = self.ready.wait(g).expect("job queue mutex poisoned");
         }
@@ -169,5 +210,25 @@ mod tests {
         q.close();
 
         assert!(h.join().unwrap().is_none());
+    }
+
+    #[test]
+    fn pop_batch_drains_queued_jobs_in_order() {
+        let q = JobQueue::new(8);
+        q.push(job("1"));
+        q.push(job("2"));
+        q.push(job("3"));
+        q.push(job("4"));
+        q.close();
+
+        let first = q.pop_batch_blocking(3);
+        let ids: Vec<&str> = first.iter().map(|j| j.segment_id.as_str()).collect();
+        assert_eq!(ids, vec!["1", "2", "3"]);
+
+        let rest = q.pop_batch_blocking(3);
+        assert_eq!(rest.len(), 1);
+        assert_eq!(rest[0].segment_id, "4");
+
+        assert!(q.pop_batch_blocking(3).is_empty());
     }
 }

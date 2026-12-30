@@ -1,4 +1,5 @@
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use tinyasr::{Event, Models, Options, Session, Transcription, Word};
@@ -277,8 +278,45 @@ impl TinyAsrAdapter {
     }
 }
 
-fn load_models(dir: &Path, threads: Option<usize>) -> Result<(Models, TinyAsrFiles), AsrError> {
+#[derive(Debug, PartialEq, Eq)]
+struct TinyAsrCacheKey {
+    model: PathBuf,
+    vad: PathBuf,
+    para: Option<PathBuf>,
+    threads: usize,
+}
+
+struct CachedTinyAsrModels {
+    key: TinyAsrCacheKey,
+    models: Arc<Models>,
+}
+
+static TINYASR_MODEL_CACHE: Mutex<Option<CachedTinyAsrModels>> = Mutex::new(None);
+
+fn load_models(
+    dir: &Path,
+    threads: Option<usize>,
+) -> Result<(Arc<Models>, TinyAsrFiles), AsrError> {
     let files = discover_files(dir)?;
+    let n = threads.unwrap_or_else(default_threads).clamp(1, 16);
+    let key = TinyAsrCacheKey {
+        model: files.model.clone(),
+        vad: files.vad.clone(),
+        para: files.para.clone(),
+        threads: n,
+    };
+
+    if let Ok(guard) = TINYASR_MODEL_CACHE.lock() {
+        if let Some(cached) = guard.as_ref().filter(|c| c.key == key) {
+            tracing::info!(
+                model = %files.model.display(),
+                threads = n,
+                "TinyASR models cache hit"
+            );
+            return Ok((Arc::clone(&cached.models), files));
+        }
+    }
+
     let mut models = Models::load_file(&files.model, &files.vad).map_err(|e| {
         AsrError::ModelLoad(format!(
             "failed to load TinyASR model ({} / {}): {e}",
@@ -293,7 +331,6 @@ fn load_models(dir: &Path, threads: Option<usize>) -> Result<(Models, TinyAsrFil
         }
     }
 
-    let n = threads.unwrap_or_else(default_threads).clamp(1, 16);
     models.set_threads(n);
     tracing::info!(
         model = %files.model.display(),
@@ -303,6 +340,14 @@ fn load_models(dir: &Path, threads: Option<usize>) -> Result<(Models, TinyAsrFil
         chunk_ms = models.chunk_ms(),
         "TinyASR models loaded"
     );
+
+    let models = Arc::new(models);
+    if let Ok(mut guard) = TINYASR_MODEL_CACHE.lock() {
+        *guard = Some(CachedTinyAsrModels {
+            key,
+            models: Arc::clone(&models),
+        });
+    }
 
     Ok((models, files))
 }
@@ -509,7 +554,7 @@ impl Drop for TinyAsrAdapter {
 /// Offline full-context transcriber using `tinyasr::Transcription` for
 /// meeting import, voice slices, and ASR engine comparison.
 pub struct TinyAsrSliceDecoder {
-    models: Models,
+    models: Arc<Models>,
     lang: String,
     beam: usize,
 }
@@ -520,7 +565,7 @@ impl TinyAsrSliceDecoder {
             .model_dir
             .as_deref()
             .ok_or_else(|| AsrError::InvalidConfig("TinyASR model_dir is not set".into()))?;
-        let (models, _) = load_models(Path::new(dir), None)?;
+        let (models, _) = load_models(Path::new(dir), cfg.max_threads.map(|n| n as usize))?;
         let lang = resolve_lang(&models, &cfg.source_lang)?;
         Ok(Self {
             models,

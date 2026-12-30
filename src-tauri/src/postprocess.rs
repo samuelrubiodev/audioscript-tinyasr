@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Sender};
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
 use tauri::{AppHandle, Emitter};
@@ -155,32 +155,45 @@ pub fn decode_turns(
     Ok(out)
 }
 
+const POSTPROCESS_TRANSLATE_CHUNK: usize = 16;
+
 fn translate_turns(
     decoded: &mut [DecodedTurn],
-    translator: &mut dyn Translator,
+    translator: &Mutex<Box<dyn Translator>>,
     source_lang: &str,
     target_lang: &str,
     glossary: &crate::glossary::GlossaryStore,
 ) {
-    for turn in decoded.iter_mut() {
-        match crate::translate::glossary::translate_with_glossary(
-            translator,
-            glossary,
-            source_lang,
-            target_lang,
-            &turn.text,
-        ) {
-            Ok(text) => {
-                let text = text.trim();
-                if !text.is_empty() {
-                    turn.translation = Some(text.to_owned());
+    let empty_ctx: &[String] = &[];
+    for chunk in decoded.chunks_mut(POSTPROCESS_TRANSLATE_CHUNK) {
+        let outcomes = {
+            let mut guard = translator.lock().expect("translator mutex poisoned");
+            let items: Vec<(&str, &[String])> = chunk
+                .iter()
+                .map(|turn| (turn.text.as_str(), empty_ctx))
+                .collect();
+            crate::translate::glossary::translate_batch_with_glossary_and_context(
+                &mut **guard,
+                glossary,
+                source_lang,
+                target_lang,
+                &items,
+            )
+        };
+        for (turn, outcome) in chunk.iter_mut().zip(outcomes.into_iter()) {
+            match outcome {
+                Ok(text) => {
+                    let text = text.trim();
+                    if !text.is_empty() {
+                        turn.translation = Some(text.to_owned());
+                    }
                 }
+                Err(e) => tracing::warn!(
+                    speaker = turn.speaker,
+                    start_ms = turn.start_ms,
+                    "post-processing translation failed: {e}"
+                ),
             }
-            Err(e) => tracing::warn!(
-                speaker = turn.speaker,
-                start_ms = turn.start_ms,
-                "post-processing translation failed: {e}"
-            ),
         }
     }
 }
@@ -300,7 +313,7 @@ fn build_translator(
     prefs: &Preferences,
     meta: &MarkdownMeta,
     source_lang: &str,
-) -> Option<(Box<dyn Translator>, String)> {
+) -> Option<(Arc<Mutex<Box<dyn Translator>>>, String)> {
     let target = meta.target_language.as_deref()?.trim();
     if target.is_empty() || prefs.translate_engine == TranslateEngine::Off {
         return None;
@@ -327,19 +340,16 @@ fn build_translator(
         &cfg.target_lang,
     )
     .to_owned();
-    let mut translator = match crate::session::create_translator(roots, &cfg) {
+    // Reuse the shared cached translator so post-processing does not reload
+    // gigabytes of MT weights from disk or duplicate memory with live sessions.
+    let translator = match crate::session::shared_translator(roots, &cfg) {
         Ok(translator) => translator,
         Err(e) => {
             tracing::warn!("post-processing translation unavailable: {e}");
             return None;
         }
     };
-    if let Err(e) = translator.init(&cfg) {
-        tracing::warn!("post-processing translation init failed: {e}");
-        translator.shutdown();
-        return None;
-    }
-    Some((translator, cfg.target_lang.clone()))
+    Some((translator, cfg.target_lang))
 }
 
 fn run_job(app: &AppHandle, job: &PostJob) -> Result<ProcessReport, String> {
@@ -371,24 +381,24 @@ fn run_job(app: &AppHandle, job: &PostJob) -> Result<ProcessReport, String> {
         "voice separation turns prepared"
     );
     let mut decoded = {
-        let mut transcriber = slice::create(&roots, prefs.asr_model_tier, &source_lang)?;
+        let mut transcriber =
+            slice::create(&roots, prefs.asr_model_tier, &source_lang, prefs.asr_threads)?;
         decode_turns(&turns, &samples, &mut *transcriber)?
     };
     if decoded.is_empty() {
         return Err("no speech was recognized in the recorded audio".into());
     }
-    if let Some((mut translator, target_lang)) =
+    if let Some((translator, target_lang)) =
         build_translator(&roots, &prefs, &job.meta, &source_lang)
     {
         let glossary = crate::glossary::GlossaryStore::new(job.library.data_dir());
         translate_turns(
             &mut decoded,
-            &mut *translator,
+            &translator,
             &source_lang,
             &target_lang,
             &glossary,
         );
-        translator.shutdown();
     }
     Ok(process(job, &diarization, &decoded))
 }

@@ -2,7 +2,10 @@ use std::path::{Path, PathBuf};
 
 use ct2rs::tokenizers::hf::Tokenizer as HfTokenizer;
 
-use super::{script, TranslateCaps, TranslateError, Translator};
+use super::{
+    resolve_compute_type, resolve_threads, script, validate_compute_device, TranslateCaps,
+    TranslateError, Translator,
+};
 use crate::config::{MtModelTier, TranslateConfig, ZhScript};
 use crate::i18n::{tr, Key};
 use crate::models::catalog;
@@ -132,6 +135,7 @@ impl LocalNmt {
 
 impl Translator for LocalNmt {
     fn init(&mut self, cfg: &TranslateConfig) -> Result<(), TranslateError> {
+        validate_compute_device(cfg.device)?;
         self.direction = Direction::resolve(&cfg.source_lang, &cfg.target_lang)?;
         self.script = cfg.zh_script;
 
@@ -143,7 +147,8 @@ impl Translator for LocalNmt {
         Self::check_model_dir(&dir)?;
 
         let config = ct2rs::Config {
-            num_threads_per_replica: 1,
+            compute_type: resolve_compute_type(cfg.precision),
+            num_threads_per_replica: resolve_threads(cfg.max_threads),
             ..Default::default()
         };
 
@@ -191,6 +196,52 @@ impl Translator for LocalNmt {
         }
 
         Ok(self.output_for_script(translated))
+    }
+
+    fn translate_batch_with_context(
+        &mut self,
+        items: &[(&str, &[String])],
+    ) -> Vec<Result<String, TranslateError>> {
+        if items.is_empty() {
+            return Vec::new();
+        }
+        if items.len() == 1 {
+            return vec![self.translate(items[0].0)];
+        }
+        let Some(engine) = self.engine.as_ref() else {
+            return (0..items.len())
+                .map(|_| Err(TranslateError::NotInitialized))
+                .collect();
+        };
+
+        let sources: Vec<String> = items
+            .iter()
+            .map(|(text, _)| self.source_for_model(text))
+            .collect();
+        let options = ct2rs::TranslationOptions {
+            beam_size: 1,
+            max_batch_size: 8,
+            ..Default::default()
+        };
+
+        match engine.translate_batch(&sources, &options, None) {
+            Ok(results) => results
+                .into_iter()
+                .map(|(translated, _)| {
+                    if let Some(reason) = crate::translate::degenerate_translation(&translated) {
+                        Err(TranslateError::Degenerate { reason })
+                    } else {
+                        Ok(self.output_for_script(translated))
+                    }
+                })
+                .collect(),
+            Err(e) => {
+                let msg = e.to_string();
+                (0..items.len())
+                    .map(|_| Err(TranslateError::Internal(msg.clone())))
+                    .collect()
+            }
+        }
     }
 
     fn shutdown(&mut self) {

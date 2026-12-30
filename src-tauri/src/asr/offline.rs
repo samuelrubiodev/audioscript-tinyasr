@@ -286,6 +286,7 @@ impl Qwen3OfflineAdapter {
 fn build_recognizer(
     dir: &Path,
     entry: &'static CatalogEntry,
+    threads: usize,
 ) -> Result<OfflineRecognizer, AsrError> {
     let req = entry
         .required
@@ -329,7 +330,7 @@ fn build_recognizer(
         ..Default::default()
     };
     config.model_config.provider = Some("cpu".into());
-    config.model_config.num_threads = 2;
+    config.model_config.num_threads = threads as i32;
 
     OfflineRecognizer::create(&config).ok_or_else(|| {
         AsrError::ModelLoad(tf(
@@ -349,8 +350,9 @@ impl Qwen3SliceDecoder {
             .model_dir
             .as_ref()
             .ok_or_else(|| AsrError::InvalidConfig(tr(Key::AsrModelDirNotSet).into()))?;
+        let threads = super::resolve_asr_threads(cfg.max_threads);
         Ok(Self {
-            recognizer: build_recognizer(Path::new(dir), entry)?,
+            recognizer: build_recognizer(Path::new(dir), entry, threads)?,
         })
     }
 
@@ -373,7 +375,8 @@ impl AsrEngine for Qwen3OfflineAdapter {
             .ok_or_else(|| AsrError::InvalidConfig(tr(Key::AsrModelDirNotSet).into()))?;
         let dir = Path::new(dir);
         Self::require(&self.vad_path, Path::is_file)?;
-        let recognizer = build_recognizer(dir, self.entry)?;
+        let threads = super::resolve_asr_threads(cfg.max_threads);
+        let recognizer = build_recognizer(dir, self.entry, threads)?;
 
         let vad_config = VadModelConfig {
             silero_vad: SileroVadModelConfig {

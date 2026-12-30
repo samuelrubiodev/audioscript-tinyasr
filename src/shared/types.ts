@@ -472,6 +472,7 @@ export enum TaskStatus {
 
 export interface SessionInfo {
 	status: TaskStatus;
+	sessionId?: string;
 	device?: string;
 	deviceSampleRate?: number;
 }
@@ -525,6 +526,21 @@ export interface TranscriptSegment {
 	state: SegmentState;
 	revision: number;
 	speaker?: string;
+}
+
+/**
+ * Progressive accumulated translation update emitted while the MT model is
+ * still generating. Always identifies the session, target segment, unique
+ * generation request, and monotonic sequence so the UI updates the existing
+ * segment in place without duplicates or stale overwrites.
+ */
+export interface TranslationProgressEvent {
+	sessionId: string;
+	segmentId: string;
+	generationId: number;
+	seq: number;
+	text: string;
+	isFinal: boolean;
 }
 
 export interface VoicePrintSummary {

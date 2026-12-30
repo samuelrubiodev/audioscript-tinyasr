@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -26,6 +26,7 @@ use crate::translate::queue::JobQueue;
 use crate::translate::Translator;
 
 const TRANSLATE_QUEUE_CAPACITY: usize = 32;
+const LIVE_TRANSLATE_MAX_BATCH: usize = 4;
 
 pub(crate) fn create_translator(
     roots: &paths::ModelSearchRoots,
@@ -206,6 +207,7 @@ fn translate_init_error(e: crate::translate::TranslateError) -> CmdError {
 }
 
 pub const EVENT_SEGMENTS: &str = "transcript://segments";
+pub const EVENT_TRANSLATION_PROGRESS: &str = "transcript://translation-progress";
 pub const EVENT_TASK_STATE: &str = "transcript://state";
 pub const EVENT_AUDIO: &str = "transcript://audio";
 pub const EVENT_LEVEL: &str = "transcript://level";
@@ -213,6 +215,24 @@ pub const EVENT_LANGUAGE_MISMATCH: &str = "transcript://language-mismatch";
 pub const EVENT_DEVICE_FALLBACK: &str = "transcript://device-fallback";
 pub const EVENT_ECHO_RISK: &str = "transcript://echo-risk";
 pub const EVENT_SAVED: &str = "transcript://saved";
+
+/// Progressive accumulated translation update emitted while the MT model is
+/// still generating. Always identifies the session, target segment, unique
+/// generation request, and monotonic sequence so the UI updates the existing
+/// segment in place without duplicates or stale overwrites.
+#[typeshare::typeshare]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TranslationProgressEvent {
+    pub session_id: String,
+    pub segment_id: String,
+    #[typeshare(serialized_as = "number")]
+    pub generation_id: u64,
+    #[typeshare(serialized_as = "number")]
+    pub seq: u64,
+    pub text: String,
+    pub is_final: bool,
+}
 
 const FIRST_TEXT_BUDGET_MS: u128 = 200;
 
@@ -255,6 +275,7 @@ struct RunningSession {
     recorder: RecorderHandle,
 
     queue: Arc<JobQueue>,
+    cancel: Arc<AtomicBool>,
     events: Sender<UiEvent>,
 }
 
@@ -285,6 +306,7 @@ pub(crate) enum UiEvent {
     Level(f64),
     Audio(AudioStatus),
     Segments(Vec<TranscriptSegment>),
+    TranslationProgress(TranslationProgressEvent),
     LanguageMismatch(LanguageAlert),
     EchoRisk(bool),
     Saved(String),
@@ -318,6 +340,7 @@ pub fn init_emitter(app: &AppHandle) -> Result<(), String> {
                 match event {
                     UiEvent::Status(status) => emit_status(&app, status),
                     UiEvent::Segments(segments) => emit_segments(&app, segments),
+                    UiEvent::TranslationProgress(progress) => emit_translation_progress(&app, progress),
                     UiEvent::Level(level) => {
                         if let Err(e) = app.emit(EVENT_LEVEL, level) {
                             tracing::debug!("failed to broadcast level (no window listening): {e}");
@@ -372,6 +395,10 @@ fn events_sender() -> Result<Sender<UiEvent>, String> {
 
 enum TranslateCommand {
     Start {
+        session_id: String,
+        session_epoch: u64,
+        session_epoch_ref: Arc<AtomicU64>,
+        cancel: Arc<AtomicBool>,
         queue: Arc<JobQueue>,
         translator: Arc<Mutex<Box<dyn Translator>>>,
         core: Arc<Mutex<SessionCore>>,
@@ -384,6 +411,7 @@ enum TranslateCommand {
 }
 
 static TRANSLATE_TX: std::sync::OnceLock<Sender<TranslateCommand>> = std::sync::OnceLock::new();
+static NEXT_GENERATION_ID: AtomicU64 = AtomicU64::new(1);
 
 pub fn init_translate_worker() -> Result<(), String> {
     let (tx, rx) = std::sync::mpsc::channel::<TranslateCommand>();
@@ -391,6 +419,10 @@ pub fn init_translate_worker() -> Result<(), String> {
         .name("translate-worker".into())
         .spawn(move || {
             while let Ok(TranslateCommand::Start {
+                session_id,
+                session_epoch,
+                session_epoch_ref,
+                cancel,
                 queue,
                 translator,
                 core,
@@ -401,42 +433,162 @@ pub fn init_translate_worker() -> Result<(), String> {
                 glossary,
             }) = rx.recv()
             {
-                while let Some(job) = queue.pop_blocking() {
-                    let result = {
+                loop {
+                    let timed_jobs = queue.pop_batch_timed_blocking(LIVE_TRANSLATE_MAX_BATCH);
+                    if timed_jobs.is_empty() {
+                        break;
+                    }
+                    if cancel.load(Ordering::Relaxed)
+                        || session_epoch_ref.load(Ordering::Relaxed) != session_epoch
+                    {
+                        break;
+                    }
+                    let translation_start = Instant::now();
+                    let jobs: Vec<_> = timed_jobs.iter().map(|(j, _)| j.clone()).collect();
+                    let queue_wait_ms = timed_jobs
+                        .first()
+                        .map(|(_, enqueued_at)| {
+                            translation_start.saturating_duration_since(*enqueued_at).as_millis() as u64
+                        })
+                        .unwrap_or(0);
+                    let generation_ids: Vec<u64> = jobs
+                        .iter()
+                        .map(|_| NEXT_GENERATION_ID.fetch_add(1, Ordering::Relaxed))
+                        .collect();
+                    let mut seq_counters: Vec<u64> = vec![0; jobs.len()];
+                    let mut first_visible_ms: Option<u64> = None;
+                    let mut updates_emitted: usize = 0;
+                    let mut emit_overhead_us: u64 = 0;
+                    let mut last_step_seen: Option<u64> = None;
+
+                    let results: Vec<Result<String, crate::translate::TranslateError>> = {
                         let mut guard = translator.lock().expect("translator mutex poisoned");
-                        crate::translate::glossary::translate_with_glossary_and_context(
+                        let items: Vec<(&str, &[String])> = jobs
+                            .iter()
+                            .map(|job| (job.text.as_str(), job.context.as_slice()))
+                            .collect();
+                        let mut on_progress = |progress: crate::translate::StreamProgress| {
+                            if cancel.load(Ordering::Relaxed)
+                                || session_epoch_ref.load(Ordering::Relaxed) != session_epoch
+                            {
+                                return;
+                            }
+                            let Some(job) = jobs.get(progress.item_index) else {
+                                return;
+                            };
+                            let seq_slot = &mut seq_counters[progress.item_index];
+                            *seq_slot = seq_slot.saturating_add(1);
+                            if first_visible_ms.is_none() {
+                                first_visible_ms = Some(translation_start.elapsed().as_millis() as u64);
+                            }
+                            last_step_seen = Some(
+                                last_step_seen
+                                    .unwrap_or(progress.step as u64)
+                                    .min(progress.step as u64),
+                            );
+                            let emit_t0 = Instant::now();
+                            let _ = events.send(UiEvent::TranslationProgress(
+                                TranslationProgressEvent {
+                                    session_id: session_id.clone(),
+                                    segment_id: job.segment_id.clone(),
+                                    generation_id: generation_ids[progress.item_index],
+                                    seq: *seq_slot,
+                                    text: progress.text,
+                                    is_final: false,
+                                },
+                            ));
+                            emit_overhead_us += emit_t0.elapsed().as_micros() as u64;
+                            updates_emitted += 1;
+                        };
+                        crate::translate::glossary::translate_batch_streaming_with_glossary_and_context(
                             &mut **guard,
                             &glossary,
                             &source_lang,
                             &target_lang,
-                            &job.text,
-                            &job.context,
+                            &items,
+                            Some(cancel.as_ref()),
+                            &mut on_progress,
                         )
-                        .map_err(|e| e.to_string())
                     };
+                    let total_ms = translation_start.elapsed().as_millis() as u64;
 
-                    let outcome = {
-                        let mut session = core.lock().expect("session core mutex poisoned");
-                        session.on_translation_sequenced(job.seq, &job.segment_id, result)
-                    };
-
-                    let Some(seg) = outcome.changed.into_iter().next() else {
-                        continue;
-                    };
-                    recorder.translation(&seg);
-                    match seg.translation_state {
-                        TranslationState::Done => {
-                            tracing::info!(
-                                "[translation] {}",
-                                seg.translation.as_deref().unwrap_or("")
-                            )
-                        }
-                        TranslationState::Failed => {
-                            tracing::warn!(id = %seg.id, "[translation] failed; showing source text only for this segment")
-                        }
-                        _ => {}
+                    if cancel.load(Ordering::Relaxed)
+                        || session_epoch_ref.load(Ordering::Relaxed) != session_epoch
+                    {
+                        tracing::info!(
+                            session_id = %session_id,
+                            batch_size = jobs.len(),
+                            total_ms,
+                            updates_emitted,
+                            "translation batch cancelled due to session stop/switch"
+                        );
+                        break;
                     }
-                    let _ = events.send(UiEvent::Segments(vec![seg]));
+
+                    let mut changed_segments = Vec::with_capacity(jobs.len());
+                    let mut final_events = Vec::with_capacity(jobs.len());
+                    {
+                        let mut session = core.lock().expect("session core mutex poisoned");
+                        for (idx, (job, result)) in
+                            jobs.into_iter().zip(results.into_iter()).enumerate()
+                        {
+                            if matches!(result, Err(crate::translate::TranslateError::Cancelled)) {
+                                continue;
+                            }
+                            let mapped = result.map_err(|e| e.to_string());
+                            let outcome =
+                                session.on_translation_sequenced(job.seq, &job.segment_id, mapped);
+                            for seg in &outcome.changed {
+                                if seg.translation_state == TranslationState::Done {
+                                    if let Some(final_text) = &seg.translation {
+                                        let seq_slot = &mut seq_counters[idx];
+                                        *seq_slot = seq_slot.saturating_add(1);
+                                        final_events.push(TranslationProgressEvent {
+                                            session_id: session_id.clone(),
+                                            segment_id: seg.id.clone(),
+                                            generation_id: generation_ids[idx],
+                                            seq: *seq_slot,
+                                            text: final_text.clone(),
+                                            is_final: true,
+                                        });
+                                    }
+                                }
+                            }
+                            changed_segments.extend(outcome.changed);
+                        }
+                    }
+
+                    if changed_segments.is_empty() {
+                        continue;
+                    }
+                    tracing::info!(
+                        batch_size = changed_segments.len(),
+                        queue_wait_ms,
+                        first_visible_ms = ?first_visible_ms,
+                        total_ms,
+                        updates_emitted,
+                        emit_overhead_us,
+                        "live translation streaming metrics"
+                    );
+                    for seg in &changed_segments {
+                        recorder.translation(seg);
+                        match seg.translation_state {
+                            TranslationState::Done => {
+                                tracing::info!(
+                                    "[translation] {}",
+                                    seg.translation.as_deref().unwrap_or("")
+                                )
+                            }
+                            TranslationState::Failed => {
+                                tracing::warn!(id = %seg.id, "[translation] failed; showing source text only for this segment")
+                            }
+                            _ => {}
+                        }
+                    }
+                    for evt in final_events {
+                        let _ = events.send(UiEvent::TranslationProgress(evt));
+                    }
+                    let _ = events.send(UiEvent::Segments(changed_segments));
                 }
                 tracing::info!("translate worker idle");
             }
@@ -452,6 +604,8 @@ pub fn init_translate_worker() -> Result<(), String> {
 #[serde(rename_all = "camelCase")]
 pub struct SessionInfo {
     pub status: TaskStatus,
+    #[serde(default)]
+    pub session_id: Option<String>,
     pub device: Option<String>,
     pub device_sample_rate: Option<u32>,
 }
@@ -460,6 +614,8 @@ pub struct SessionState {
     core: Arc<Mutex<SessionCore>>,
     running: Mutex<Option<RunningSession>>,
     status: Mutex<TaskStatus>,
+    active_session_id: Mutex<Option<String>>,
+    session_epoch: Arc<AtomicU64>,
     started_at: Mutex<Option<Instant>>,
     first_text_logged: AtomicBool,
     audio_started_at: Arc<Mutex<Option<Instant>>>,
@@ -472,6 +628,8 @@ impl Default for SessionState {
             core: Arc::new(Mutex::new(SessionCore::default())),
             running: Mutex::new(None),
             status: Mutex::new(TaskStatus::default()),
+            active_session_id: Mutex::new(None),
+            session_epoch: Arc::new(AtomicU64::new(0)),
             started_at: Mutex::new(None),
             first_text_logged: AtomicBool::new(false),
             audio_started_at: Arc::new(Mutex::new(None)),
@@ -574,14 +732,21 @@ impl SessionState {
     pub fn info(&self) -> SessionInfo {
         let guard = self.running.lock().expect("session running mutex poisoned");
         let status = self.status();
+        let session_id = self
+            .active_session_id
+            .lock()
+            .expect("session id mutex poisoned")
+            .clone();
         match guard.as_ref() {
             Some(r) => SessionInfo {
                 status,
+                session_id,
                 device: Some(r.device.clone()),
                 device_sample_rate: Some(r.device_sample_rate),
             },
             None => SessionInfo {
                 status,
+                session_id,
                 device: None,
                 device_sample_rate: None,
             },
@@ -777,6 +942,7 @@ pub fn start(
             };
             let engine_cfg = AsrConfig {
                 model_dir: Some(asr_dir.to_string_lossy().into_owned()),
+                max_threads: prefs.asr_threads.or(cfg.asr.max_threads),
                 ..cfg.asr.clone()
             };
             (engine, engine_cfg)
@@ -850,11 +1016,21 @@ pub fn start(
             context_window: prefs.context_window as usize,
         });
     }
+    let session_epoch = state.session_epoch.fetch_add(1, Ordering::SeqCst) + 1;
+    let cancel = Arc::new(AtomicBool::new(false));
+    *state
+        .active_session_id
+        .lock()
+        .expect("session id mutex poisoned") = Some(meta.id.clone());
     let queue = Arc::new(JobQueue::new(TRANSLATE_QUEUE_CAPACITY));
     let mut queue_guard = QueueGuard::new(Arc::clone(&queue));
     let _ = events.send(UiEvent::Segments(Vec::new()));
     if translate_tx
         .send(TranslateCommand::Start {
+            session_id: meta.id.clone(),
+            session_epoch,
+            session_epoch_ref: Arc::clone(&state.session_epoch),
+            cancel: Arc::clone(&cancel),
             queue: Arc::clone(&queue),
             translator: Arc::clone(&translator),
             core: Arc::clone(&state.core),
@@ -866,6 +1042,11 @@ pub fn start(
         })
         .is_err()
     {
+        cancel.store(true, Ordering::SeqCst);
+        *state
+            .active_session_id
+            .lock()
+            .expect("session id mutex poisoned") = None;
         recorder.cancel();
         return Err(tr(Key::SessionTranslateThreadExited).to_string().into());
     }
@@ -1153,6 +1334,11 @@ pub fn start(
         }
     })
     .map_err(|e| {
+        cancel.store(true, Ordering::SeqCst);
+        *state
+            .active_session_id
+            .lock()
+            .expect("session id mutex poisoned") = None;
         recorder.cancel();
         tf(Key::SessionStartCaptureFailed, &[&e.to_string()])
     })?;
@@ -1194,6 +1380,7 @@ pub fn start(
         meta,
         recorder,
         queue,
+        cancel,
         events,
     });
     queue_guard.disarm();
@@ -1250,8 +1437,13 @@ pub fn stop_with_reason(app: &AppHandle, reason: &'static str) -> Result<(), Str
             .map(|t| t.elapsed().as_millis() as u64)
             .unwrap_or(0)
     };
+    session.cancel.store(true, Ordering::SeqCst);
     session.capture.request_stop();
     session.queue.close();
+    *state
+        .active_session_id
+        .lock()
+        .expect("session id mutex poisoned") = None;
     crate::power::release();
 
     let (segments, had_text) = {
@@ -1343,12 +1535,14 @@ fn teardown(app: &AppHandle, session: RunningSession) {
         capture,
         engine,
         queue,
+        cancel,
         events,
         meta,
         recorder,
         ..
     } = session;
     let t0 = Instant::now();
+    cancel.store(true, Ordering::SeqCst);
 
     tracing::info!("teardown: waiting for capture thread to exit");
     drop(capture);
@@ -1501,6 +1695,12 @@ fn emit_segments(app: &AppHandle, segments: Vec<TranscriptSegment>) {
 
     if has_text {
         app.state::<SessionState>().note_first_text(app);
+    }
+}
+
+fn emit_translation_progress(app: &AppHandle, progress: TranslationProgressEvent) {
+    if let Err(e) = app.emit(EVENT_TRANSLATION_PROGRESS, progress) {
+        tracing::debug!("failed to broadcast translation progress (no window listening): {e}");
     }
 }
 

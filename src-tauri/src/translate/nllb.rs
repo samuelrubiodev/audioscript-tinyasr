@@ -3,8 +3,8 @@ use std::path::{Path, PathBuf};
 use ct2rs::tokenizers::hf::Tokenizer as HfTokenizer;
 
 use super::{
-    apply_zh_script, load_hf_tokenizer, mt_threads, warm_text, TranslateCaps, TranslateError,
-    Translator, TOKENIZER,
+    apply_zh_script, load_hf_tokenizer, resolve_compute_type, resolve_threads,
+    validate_compute_device, warm_text, TranslateCaps, TranslateError, Translator, TOKENIZER,
 };
 use crate::config::{base_lang, TranslateConfig, ZhScript};
 use crate::i18n::{tr, Key};
@@ -118,6 +118,7 @@ impl NllbTranslator {
 
 impl Translator for NllbTranslator {
     fn init(&mut self, cfg: &TranslateConfig) -> Result<(), TranslateError> {
+        validate_compute_device(cfg.device)?;
         let source_code = nllb_code(&cfg.source_lang, cfg.zh_script).ok_or_else(|| {
             TranslateError::UnsupportedPair {
                 from: cfg.source_lang.clone(),
@@ -145,7 +146,8 @@ impl Translator for NllbTranslator {
         Self::check_model_dir(&dir)?;
 
         let config = ct2rs::Config {
-            num_threads_per_replica: mt_threads(),
+            compute_type: resolve_compute_type(cfg.precision),
+            num_threads_per_replica: resolve_threads(cfg.max_threads),
             ..Default::default()
         };
 
@@ -173,9 +175,14 @@ impl Translator for NllbTranslator {
 
         let sources = vec![text.to_string()];
         let target_prefix = vec![vec![self.target_code.to_string()]];
+        let max_decoding_length = text
+            .chars()
+            .count()
+            .saturating_mul(4)
+            .clamp(64, MAX_DECODING_LENGTH);
         let options = ct2rs::TranslationOptions {
             beam_size: 1,
-            max_decoding_length: MAX_DECODING_LENGTH,
+            max_decoding_length,
             ..Default::default()
         };
 
@@ -193,6 +200,62 @@ impl Translator for NllbTranslator {
         }
 
         Ok(self.output_for_script(&translated))
+    }
+
+    fn translate_batch_with_context(
+        &mut self,
+        items: &[(&str, &[String])],
+    ) -> Vec<Result<String, TranslateError>> {
+        if items.is_empty() {
+            return Vec::new();
+        }
+        if items.len() == 1 {
+            return vec![self.translate(items[0].0)];
+        }
+        let Some(engine) = self.engine.as_ref() else {
+            return (0..items.len())
+                .map(|_| Err(TranslateError::NotInitialized))
+                .collect();
+        };
+
+        let sources: Vec<&str> = items.iter().map(|(text, _)| *text).collect();
+        let target_prefix: Vec<Vec<&str>> =
+            (0..items.len()).map(|_| vec![self.target_code]).collect();
+        let max_decoding_length = items
+            .iter()
+            .map(|(text, _)| {
+                text.chars()
+                    .count()
+                    .saturating_mul(4)
+                    .clamp(64, MAX_DECODING_LENGTH)
+            })
+            .max()
+            .unwrap_or(MAX_DECODING_LENGTH);
+        let options = ct2rs::TranslationOptions {
+            beam_size: 1,
+            max_decoding_length,
+            max_batch_size: 8,
+            ..Default::default()
+        };
+
+        match engine.translate_batch_with_target_prefix(&sources, &target_prefix, &options, None) {
+            Ok(results) => results
+                .into_iter()
+                .map(|(translated, _)| {
+                    if let Some(reason) = crate::translate::degenerate_translation(&translated) {
+                        Err(TranslateError::Degenerate { reason })
+                    } else {
+                        Ok(self.output_for_script(&translated))
+                    }
+                })
+                .collect(),
+            Err(e) => {
+                let msg = e.to_string();
+                (0..items.len())
+                    .map(|_| Err(TranslateError::Internal(msg.clone())))
+                    .collect()
+            }
+        }
     }
 
     fn shutdown(&mut self) {

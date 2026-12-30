@@ -18,6 +18,12 @@ const CLUSTERING_THRESHOLD: f32 = 0.6;
 const SAMPLE_RATE: u32 = 16_000;
 const NEAREST_REACH_MS: u64 = 1_000;
 
+fn default_diarization_threads() -> i32 {
+    std::thread::available_parallelism()
+        .map(|n| (n.get() / 2).clamp(2, 4) as i32)
+        .unwrap_or(2)
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct DiarizationSegment {
     pub start: f32,
@@ -95,7 +101,7 @@ pub fn extract_speaker_embedding(
     const MAX_SAMPLE_SECONDS: usize = 30;
     let extractor = SpeakerEmbeddingExtractor::create(&SpeakerEmbeddingExtractorConfig {
         model: Some(embedding_model.to_string_lossy().into_owned()),
-        num_threads: 1,
+        num_threads: default_diarization_threads(),
         debug: false,
         provider: Some("cpu".into()),
     })
@@ -170,19 +176,20 @@ pub fn diarize_file(models: &DiarizationModels, wav: &Path) -> Result<Diarizatio
 }
 
 pub fn diarize_samples(models: &DiarizationModels, samples: &[f32]) -> Result<Diarization, String> {
+    let threads = default_diarization_threads();
     let config = OfflineSpeakerDiarizationConfig {
         segmentation: OfflineSpeakerSegmentationModelConfig {
             pyannote: OfflineSpeakerSegmentationPyannoteModelConfig {
                 model: Some(models.segmentation.to_string_lossy().into_owned()),
                 window_shift_ratio: 0.1,
             },
-            num_threads: 1,
+            num_threads: threads,
             debug: false,
             provider: Some("cpu".into()),
         },
         embedding: SpeakerEmbeddingExtractorConfig {
             model: Some(models.embedding.to_string_lossy().into_owned()),
-            num_threads: 1,
+            num_threads: threads,
             debug: false,
             provider: Some("cpu".into()),
         },
@@ -290,7 +297,7 @@ fn cluster_embeddings(
     }
     let extractor = SpeakerEmbeddingExtractor::create(&SpeakerEmbeddingExtractorConfig {
         model: Some(embedding_model.to_string_lossy().into_owned()),
-        num_threads: 1,
+        num_threads: default_diarization_threads(),
         debug: false,
         provider: Some("cpu".into()),
     });

@@ -50,6 +50,39 @@ function joinProse(parts: string[]): string {
   return out
 }
 
+interface TranslationRun {
+  key: string
+  text: string
+  provisional: boolean
+}
+
+function buildTranslationRuns(segments: TranscriptSegment[]): TranslationRun[] {
+  const runs: TranslationRun[] = []
+  let hasPriorText = false
+
+  for (const seg of segments) {
+    const isDone = seg.translationState === TranslationState.Done
+    const isStreaming = seg.translationState === TranslationState.Pending && Boolean(seg.translation?.trim())
+    if (!isDone && !isStreaming) continue
+
+    const raw = seg.translation?.trim()
+    if (!raw) continue
+
+    const piece = hasPriorText && !/^[.,!?;:…)\]]/.test(raw) ? ` ${raw}` : raw
+    hasPriorText = true
+
+    const last = runs.at(-1)
+    const provisional = isStreaming
+    if (last && last.provisional === provisional) {
+      last.text += piece
+    } else {
+      runs.push({ key: seg.id, text: piece, provisional })
+    }
+  }
+
+  return runs
+}
+
 interface Props {
   segments: TranscriptSegment[]
   mode: DisplayMode
@@ -117,7 +150,7 @@ export function ContinuousTranscript({
   }, [])
 
   const tail = segments.at(-1)
-  const followKey = tail ? `${tail.id}:${tail.revision}:${mode}` : mode
+  const followKey = tail ? `${tail.id}:${tail.revision}:${tail.translation?.length ?? 0}:${mode}` : mode
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: scroll only when new content arrives and user is pinned to bottom
   useEffect(() => {
@@ -207,11 +240,13 @@ function ParagraphView({
   const failedCount = confirmed.filter((s) => s.translationState === TranslationState.Failed).length
 
   const originalProse = joinProse(confirmed.map((s) => s.text))
-  const translatedProse = joinProse(
-    confirmed
-      .filter((s) => s.translationState === TranslationState.Done && s.translation)
-      .map((s) => s.translation as string),
-  )
+  const translationRuns = buildTranslationRuns(confirmed)
+  const hasTranslationText = translationRuns.length > 0
+  const renderedTranslation = translationRuns.map((run) => (
+    <span key={run.key} className={run.provisional ? 'opacity-80' : undefined}>
+      {run.text}
+    </span>
+  ))
 
   const speakerLabel =
     showSpeaker && paragraph.speaker ? (
@@ -247,7 +282,7 @@ function ParagraphView({
   }
 
   if (mode === DisplayMode.TranslationOnly) {
-    const waitingForFirst = !translatedProse && (hasPendingMt || Boolean(partial))
+    const waitingForFirst = !hasTranslationText && (hasPendingMt || Boolean(partial))
     return (
       <p
         className={cn(
@@ -257,8 +292,8 @@ function ParagraphView({
         dir="auto"
       >
         {speakerLabel}
-        {translatedProse ? (
-          <span>{translatedProse}</span>
+        {hasTranslationText ? (
+          renderedTranslation
         ) : waitingForFirst ? (
           <span className="italic opacity-50">Traduciendo…</span>
         ) : failedCount > 0 ? (
@@ -266,13 +301,13 @@ function ParagraphView({
             Error de traducción en este fragmento.
           </span>
         ) : null}
-        {translatedProse && (hasPendingMt || partial) && isLast && (
+        {hasTranslationText && (hasPendingMt || partial) && isLast && (
           <span className="ms-1.5 inline-flex items-center gap-0.5 align-baseline opacity-45" aria-label="traduciendo">
             <span className="inline-block h-1.5 w-1.5 animate-pulse rounded-full bg-current" />
             <span className="inline-block h-1.5 w-1.5 animate-pulse rounded-full bg-current [animation-delay:150ms]" />
           </span>
         )}
-        {translatedProse && failedCount > 0 && (
+        {hasTranslationText && failedCount > 0 && (
           <span className="ms-1.5 text-[0.78em] text-[var(--color-warn)] italic opacity-75">
             (fragmento sin traducir)
           </span>
@@ -292,8 +327,8 @@ function ParagraphView({
         dir="auto"
       >
         {speakerLabel}
-        {translatedProse ? (
-          <span>{translatedProse}</span>
+        {hasTranslationText ? (
+          renderedTranslation
         ) : hasPendingMt ? (
           <span className="italic opacity-50">Traduciendo…</span>
         ) : failedCount > 0 ? (
@@ -301,7 +336,7 @@ function ParagraphView({
         ) : (
           <span className="italic opacity-40">…</span>
         )}
-        {translatedProse && hasPendingMt && isLast && (
+        {hasTranslationText && hasPendingMt && isLast && (
           <span className="ms-1.5 inline-block h-1.5 w-1.5 animate-pulse rounded-full bg-current align-baseline opacity-45" />
         )}
       </p>

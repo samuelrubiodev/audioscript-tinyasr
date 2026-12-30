@@ -84,12 +84,14 @@ pub fn create(
     roots: &ModelSearchRoots,
     preferred: AsrModelTier,
     source_lang: &str,
+    max_threads: Option<u8>,
 ) -> Result<Box<dyn SliceTranscriber>, String> {
     let (tier, dir) = resolve_model(roots, preferred, source_lang)?;
     let entry = catalog::asr_entry(tier);
     let cfg = AsrConfig {
         model_dir: Some(dir.to_string_lossy().into_owned()),
         source_lang: source_lang.to_owned(),
+        max_threads,
         ..Default::default()
     };
     tracing::info!(

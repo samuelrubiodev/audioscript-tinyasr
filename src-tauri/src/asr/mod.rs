@@ -12,6 +12,18 @@ use crate::transcript::TranscriptSegment;
 
 pub const TARGET_SAMPLE_RATE: u32 = 16_000;
 
+pub(crate) fn default_asr_threads() -> usize {
+    std::thread::available_parallelism()
+        .map(|n| (n.get() / 2).clamp(2, 4))
+        .unwrap_or(2)
+}
+
+pub(crate) fn resolve_asr_threads(configured: Option<u8>) -> usize {
+    configured
+        .map(|n| (n as usize).clamp(1, 16))
+        .unwrap_or_else(default_asr_threads)
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum AsrError {
     #[error("{}", tr(Key::AsrNotInitialized))]

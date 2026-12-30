@@ -224,6 +224,7 @@ fn run() -> Result<(), String> {
         model_dir: Some(model_dir.to_string_lossy().into_owned()),
         remote_api: None,
         endpoint: EndpointConfig::default(),
+        ..Default::default()
     };
 
     let total_start = Instant::now();

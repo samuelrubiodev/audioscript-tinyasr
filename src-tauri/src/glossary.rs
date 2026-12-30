@@ -1,6 +1,9 @@
+use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
 use typeshare::typeshare;
@@ -142,6 +145,36 @@ fn validate(
     ))
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum FileStamp {
+    Missing,
+    Present {
+        len: u64,
+        modified: Option<SystemTime>,
+    },
+}
+
+struct CachedGlossary {
+    stamp: FileStamp,
+    terms: Arc<Vec<GlossaryTerm>>,
+}
+
+static GLOSSARY_CACHE: OnceLock<Mutex<HashMap<PathBuf, CachedGlossary>>> = OnceLock::new();
+
+fn glossary_cache() -> &'static Mutex<HashMap<PathBuf, CachedGlossary>> {
+    GLOSSARY_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn file_stamp(path: &Path) -> FileStamp {
+    match fs::metadata(path) {
+        Ok(meta) => FileStamp::Present {
+            len: meta.len(),
+            modified: meta.modified().ok(),
+        },
+        Err(_) => FileStamp::Missing,
+    }
+}
+
 pub struct GlossaryStore {
     path: PathBuf,
 }
@@ -157,7 +190,35 @@ impl GlossaryStore {
         &self.path
     }
 
+    /// Loads glossary terms with an in-memory cache keyed by file metadata so
+    /// translating every utterance does not re-read and re-parse JSON from disk.
+    pub fn load_cached(&self) -> Arc<Vec<GlossaryTerm>> {
+        let stamp = file_stamp(&self.path);
+        if let Ok(cache) = glossary_cache().lock() {
+            if let Some(entry) = cache.get(&self.path) {
+                if entry.stamp == stamp {
+                    return Arc::clone(&entry.terms);
+                }
+            }
+        }
+        let terms = Arc::new(self.load_from_disk());
+        if let Ok(mut cache) = glossary_cache().lock() {
+            cache.insert(
+                self.path.clone(),
+                CachedGlossary {
+                    stamp,
+                    terms: Arc::clone(&terms),
+                },
+            );
+        }
+        terms
+    }
+
     pub fn load(&self) -> Vec<GlossaryTerm> {
+        (*self.load_cached()).clone()
+    }
+
+    fn load_from_disk(&self) -> Vec<GlossaryTerm> {
         let mut terms = match fs::read(&self.path) {
             Ok(bytes) => match serde_json::from_slice::<GlossaryFile>(&bytes) {
                 Ok(file) => file.terms,
@@ -192,7 +253,7 @@ impl GlossaryStore {
         sort_terms(&mut sorted);
         let json = serde_json::to_string_pretty(&GlossaryFile {
             version: 1,
-            terms: sorted,
+            terms: sorted.clone(),
         })
         .map_err(|e| GlossaryError::Io(format!("failed to serialize glossary: {e}")))?;
         let tmp = self.path.with_extension("json.tmp");
@@ -212,6 +273,15 @@ impl GlossaryStore {
         }
         fs::rename(&tmp, &self.path)
             .map_err(|e| GlossaryError::Io(format!("failed to replace glossary file: {e}")))?;
+        if let Ok(mut cache) = glossary_cache().lock() {
+            cache.insert(
+                self.path.clone(),
+                CachedGlossary {
+                    stamp: file_stamp(&self.path),
+                    terms: Arc::new(sorted),
+                },
+            );
+        }
         Ok(())
     }
 

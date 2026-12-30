@@ -97,6 +97,7 @@ export async function call<T = unknown>(name: string, args: Record<string, unkno
 
 export const EVENT = {
   segments: 'transcript://segments',
+  translationProgress: 'transcript://translation-progress',
   taskState: 'transcript://state',
   overlayState: 'overlay://state',
   overlayVisibility: 'overlay://visibility',

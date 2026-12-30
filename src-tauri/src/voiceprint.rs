@@ -297,6 +297,38 @@ pub fn match_live_utterance(
     })
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum VoiceFileStamp {
+    Missing,
+    Present {
+        len: u64,
+        modified: Option<std::time::SystemTime>,
+    },
+}
+
+struct CachedVoicePrints {
+    stamp: VoiceFileStamp,
+    prints: std::sync::Arc<Vec<VoicePrint>>,
+}
+
+static VOICEPRINT_CACHE: std::sync::OnceLock<
+    std::sync::Mutex<HashMap<PathBuf, CachedVoicePrints>>,
+> = std::sync::OnceLock::new();
+
+fn voiceprint_cache() -> &'static std::sync::Mutex<HashMap<PathBuf, CachedVoicePrints>> {
+    VOICEPRINT_CACHE.get_or_init(|| std::sync::Mutex::new(HashMap::new()))
+}
+
+fn voice_file_stamp(path: &Path) -> VoiceFileStamp {
+    match fs::metadata(path) {
+        Ok(meta) => VoiceFileStamp::Present {
+            len: meta.len(),
+            modified: meta.modified().ok(),
+        },
+        Err(_) => VoiceFileStamp::Missing,
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct VoicePrintStore {
     path: PathBuf,
@@ -313,7 +345,33 @@ impl VoicePrintStore {
         &self.path
     }
 
+    pub fn load_cached(&self) -> std::sync::Arc<Vec<VoicePrint>> {
+        let stamp = voice_file_stamp(&self.path);
+        if let Ok(cache) = voiceprint_cache().lock() {
+            if let Some(entry) = cache.get(&self.path) {
+                if entry.stamp == stamp {
+                    return std::sync::Arc::clone(&entry.prints);
+                }
+            }
+        }
+        let prints = std::sync::Arc::new(self.load_from_disk());
+        if let Ok(mut cache) = voiceprint_cache().lock() {
+            cache.insert(
+                self.path.clone(),
+                CachedVoicePrints {
+                    stamp,
+                    prints: std::sync::Arc::clone(&prints),
+                },
+            );
+        }
+        prints
+    }
+
     pub fn load(&self) -> Vec<VoicePrint> {
+        (*self.load_cached()).clone()
+    }
+
+    fn load_from_disk(&self) -> Vec<VoicePrint> {
         match fs::read(&self.path) {
             Ok(bytes) => match serde_json::from_slice::<VoicePrintFile>(&bytes) {
                 Ok(mut file) => {
@@ -349,7 +407,7 @@ impl VoicePrintStore {
         sorted.sort_by(|a, b| b.last_heard_at.cmp(&a.last_heard_at));
         let json = serde_json::to_string_pretty(&VoicePrintFile {
             version: 1,
-            prints: sorted,
+            prints: sorted.clone(),
         })
         .map_err(|e| format!("failed to serialize voice prints: {e}"))?;
         let tmp = self.path.with_extension("json.tmp");
@@ -367,6 +425,15 @@ impl VoicePrintStore {
         }
         fs::rename(&tmp, &self.path)
             .map_err(|e| format!("failed to replace voice prints file: {e}"))?;
+        if let Ok(mut cache) = voiceprint_cache().lock() {
+            cache.insert(
+                self.path.clone(),
+                CachedVoicePrints {
+                    stamp: voice_file_stamp(&self.path),
+                    prints: std::sync::Arc::new(sorted),
+                },
+            );
+        }
         Ok(())
     }
 

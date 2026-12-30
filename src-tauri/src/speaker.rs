@@ -145,7 +145,7 @@ pub fn init_worker() -> Result<(), String> {
                 let Some(embedding) = extractor.compute(&stream) else {
                     continue;
                 };
-                let prints = job.voiceprints.load();
+                let prints = job.voiceprints.load_cached();
                 if prints.is_empty() {
                     continue;
                 }

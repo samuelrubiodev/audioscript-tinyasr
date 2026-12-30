@@ -124,19 +124,15 @@ pub fn decode_to_16k_mono(path: &Path) -> Result<Vec<f32>, String> {
             if resampler.is_none() {
                 resampler = Some(FileResampler::new(source_rate)?);
             }
-            let out = resampler
+            resampler
                 .as_mut()
                 .expect("resampler initialized above")
-                .push(&mono)?;
-            samples.extend(out);
+                .push(&mono, &mut samples)?;
         }
     }
 
-    if samples.is_empty() {
-        return Err(tf(Key::LibraryImportEmpty, &[&path.display().to_string()]));
-    }
     if let Some(resampler) = resampler.as_mut() {
-        samples.extend(resampler.flush()?);
+        resampler.flush(&mut samples)?;
     }
     if samples.is_empty() {
         return Err(tf(Key::LibraryImportEmpty, &[&path.display().to_string()]));
@@ -186,7 +182,7 @@ impl FileResampler {
             return Err("audio file has an invalid sample rate".into());
         }
         let ratio = f64::from(TARGET_SAMPLE_RATE) / f64::from(in_rate);
-        let chunk_in_frames = (in_rate as usize / 50).max(64);
+        let chunk_in_frames = (in_rate as usize / 10).clamp(1024, 4800);
         let params = SincInterpolationParameters {
             sinc_len: 128,
             f_cutoff: 0.95,
@@ -207,33 +203,38 @@ impl FileResampler {
         })
     }
 
-    fn push(&mut self, samples: &[f32]) -> Result<Vec<f32>, String> {
+    fn push(&mut self, samples: &[f32], out: &mut Vec<f32>) -> Result<(), String> {
         self.in_accum.extend_from_slice(samples);
-        let mut out = Vec::new();
-        while self.in_accum.len() >= self.chunk_in_frames {
-            self.process(self.chunk_in_frames, None, &mut out)?;
+        let mut consumed = 0usize;
+        while self.in_accum.len() - consumed >= self.chunk_in_frames {
+            self.process(consumed, self.chunk_in_frames, None, out)?;
+            consumed += self.chunk_in_frames;
         }
-        Ok(out)
+        if consumed > 0 {
+            self.in_accum.drain(..consumed);
+        }
+        Ok(())
     }
 
-    fn flush(&mut self) -> Result<Vec<f32>, String> {
-        let mut out = Vec::new();
+    fn flush(&mut self, out: &mut Vec<f32>) -> Result<(), String> {
         let remaining = self.in_accum.len();
         if remaining == 0 {
-            return Ok(out);
+            return Ok(());
         }
         self.in_accum.resize(self.chunk_in_frames, 0.0);
-        self.process(self.chunk_in_frames, Some(remaining), &mut out)?;
-        Ok(out)
+        self.process(0, self.chunk_in_frames, Some(remaining), out)?;
+        self.in_accum.clear();
+        Ok(())
     }
 
     fn process(
         &mut self,
+        start: usize,
         frames: usize,
         partial_len: Option<usize>,
         out: &mut Vec<f32>,
     ) -> Result<(), String> {
-        let in_adapter = InterleavedSlice::new(&self.in_accum[..frames], 1, frames)
+        let in_adapter = InterleavedSlice::new(&self.in_accum[start..start + frames], 1, frames)
             .map_err(|e| e.to_string())?;
         let mut out_adapter =
             InterleavedSlice::new_mut(&mut self.out_scratch, 1, self.max_out_frames)
@@ -249,7 +250,6 @@ impl FileResampler {
             .process_into_buffer(&in_adapter, &mut out_adapter, Some(&indexing))
             .map_err(|e| e.to_string())?;
         out.extend_from_slice(&self.out_scratch[..written]);
-        self.in_accum.drain(..frames);
         Ok(())
     }
 }

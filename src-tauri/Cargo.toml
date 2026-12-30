@@ -211,3 +211,14 @@ ct2rs = { git = "https://github.com/niyongsheng/ctranslate2-rs", rev = "c1317dc6
 # optimize it even in dev builds so `tauri dev` keeps up with real-time audio.
 [profile.dev.package.tinyasr]
 opt-level = 3
+
+# Enable thin LTO for release builds (parallel across crates) and single codegen
+# unit specifically for pure-Rust `tinyasr` so inference hot paths inline fully
+# without serializing compilation of unrelated crates.
+[profile.release]
+opt-level = 3
+lto = "thin"
+
+[profile.release.package.tinyasr]
+opt-level = 3
+codegen-units = 1

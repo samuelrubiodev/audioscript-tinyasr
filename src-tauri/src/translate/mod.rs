@@ -37,6 +37,9 @@ pub enum TranslateError {
 
     #[error("{}", tf(Key::TranslateInternal, &[.0.as_str()]))]
     Internal(String),
+
+    #[error("translation cancelled")]
+    Cancelled,
 }
 
 const UNK_MARKERS: [&str; 2] = ["<unk>", "⁇"];
@@ -167,10 +170,14 @@ impl TranslateCaps {
         typical_latency_ms: 500,
     };
 
-    pub const LOCAL_LMT_FAST: Self = Self::LOCAL_MULTILINGUAL;
+    pub const LOCAL_LMT_FAST: Self = Self {
+        incremental: true,
+        offline: true,
+        typical_latency_ms: 500,
+    };
 
     pub const LOCAL_LMT_HIGH: Self = Self {
-        incremental: false,
+        incremental: true,
         offline: true,
         typical_latency_ms: 1500,
     };
@@ -206,6 +213,30 @@ pub(crate) fn validate_compute_device(device: ComputeDevice) -> Result<(), Trans
     }
 }
 
+/// Progressive accumulated text emitted during streaming translation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StreamProgress {
+    /// Original index inside the `items` slice passed to `translate_batch_streaming`.
+    pub item_index: usize,
+    /// Decoding step index reported by the engine.
+    pub step: usize,
+    /// Accumulated readable text so far (never raw deltas to concatenate blindly).
+    pub text: String,
+    /// Whether this step corresponds to the end of generation for this item.
+    pub is_last: bool,
+}
+
+/// Optional per-call timing statistics collected during streaming generation.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StreamMetrics {
+    pub first_token_ms: Option<u64>,
+    pub first_visible_update_ms: Option<u64>,
+    pub total_ms: u64,
+    pub tokens_generated: usize,
+    pub updates_emitted: usize,
+    pub callback_overhead_us: u64,
+}
+
 pub trait Translator: Send {
     fn init(&mut self, cfg: &TranslateConfig) -> Result<(), TranslateError>;
 
@@ -221,6 +252,49 @@ pub trait Translator: Send {
         _context: &[String],
     ) -> Result<String, TranslateError> {
         self.translate(text)
+    }
+
+    /// Translates multiple `(text, context)` items in one call.
+    /// CTranslate2 engines override this to run batched inference with length sorting;
+    /// other engines fall back to sequential calls.
+    fn translate_batch_with_context(
+        &mut self,
+        items: &[(&str, &[String])],
+    ) -> Vec<Result<String, TranslateError>> {
+        items
+            .iter()
+            .map(|(text, ctx)| self.translate_with_context(text, ctx))
+            .collect()
+    }
+
+    /// Translates multiple `(text, context)` items while emitting progressive
+    /// accumulated updates via `on_progress` as tokens are generated.
+    /// Engines without native streaming safely fall back to `translate_batch_with_context`.
+    fn translate_batch_streaming(
+        &mut self,
+        items: &[(&str, &[String])],
+        cancel: Option<&std::sync::atomic::AtomicBool>,
+        on_progress: &mut dyn FnMut(StreamProgress),
+    ) -> Vec<Result<String, TranslateError>> {
+        if cancel.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed)) {
+            return (0..items.len())
+                .map(|_| Err(TranslateError::Cancelled))
+                .collect();
+        }
+        let results = self.translate_batch_with_context(items);
+        if !cancel.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed)) {
+            for (item_index, res) in results.iter().enumerate() {
+                if let Ok(text) = res {
+                    on_progress(StreamProgress {
+                        item_index,
+                        step: 0,
+                        text: text.clone(),
+                        is_last: true,
+                    });
+                }
+            }
+        }
+        results
     }
 
     fn shutdown(&mut self);

@@ -1,4 +1,5 @@
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use sherpa_onnx::{OnlineRecognizer, OnlineRecognizerConfig, OnlineStream};
 
@@ -110,7 +111,7 @@ fn discover_model_files(dir: &Path, entry: &CatalogEntry) -> Result<ModelFiles, 
 
 pub struct StreamingAdapter {
     entry: &'static CatalogEntry,
-    recognizer: Option<OnlineRecognizer>,
+    recognizer: Option<Arc<OnlineRecognizer>>,
     stream: Option<OnlineStream>,
     builder: SegmentBuilder,
     utterance: i64,
@@ -185,14 +186,46 @@ impl StreamingAdapter {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+struct RecognizerCacheKey {
+    dir: PathBuf,
+    entry_id: &'static str,
+    threads: i32,
+    trailing_silence_ms: u32,
+    max_utterance_ms: u32,
+}
+
+struct CachedRecognizer {
+    key: RecognizerCacheKey,
+    recognizer: Arc<OnlineRecognizer>,
+}
+
+static STREAMING_RECOGNIZER_CACHE: Mutex<Option<CachedRecognizer>> = Mutex::new(None);
+
 fn build_recognizer(
     cfg: &AsrConfig,
     entry: &'static CatalogEntry,
-) -> Result<OnlineRecognizer, AsrError> {
+) -> Result<Arc<OnlineRecognizer>, AsrError> {
     let dir = cfg
         .model_dir
         .as_ref()
         .ok_or_else(|| AsrError::InvalidConfig(tr(Key::AsrModelDirNotSet).into()))?;
+    let threads = super::resolve_asr_threads(cfg.max_threads) as i32;
+    let key = RecognizerCacheKey {
+        dir: PathBuf::from(dir),
+        entry_id: entry.id.as_str(),
+        threads,
+        trailing_silence_ms: cfg.endpoint.trailing_silence_ms,
+        max_utterance_ms: cfg.endpoint.max_utterance_ms,
+    };
+
+    if let Ok(guard) = STREAMING_RECOGNIZER_CACHE.lock() {
+        if let Some(cached) = guard.as_ref().filter(|c| c.key == key) {
+            tracing::info!(model = %entry.id, threads, "streaming ASR recognizer cache hit");
+            return Ok(Arc::clone(&cached.recognizer));
+        }
+    }
+
     let files = discover_model_files(Path::new(dir), entry)?;
 
     let mut config = OnlineRecognizerConfig::default();
@@ -202,6 +235,7 @@ fn build_recognizer(
     config.model_config.transducer.joiner = Some(files.joiner.to_string_lossy().into_owned());
     config.model_config.tokens = Some(files.tokens.to_string_lossy().into_owned());
     config.model_config.provider = Some("cpu".into());
+    config.model_config.num_threads = threads;
 
     config.decoding_method = Some("greedy_search".to_string());
 
@@ -211,16 +245,24 @@ fn build_recognizer(
     config.rule2_min_trailing_silence = rule2;
     config.rule3_min_utterance_length = rule3;
 
-    OnlineRecognizer::create(&config).ok_or_else(|| {
+    let recognizer = OnlineRecognizer::create(&config).ok_or_else(|| {
         AsrError::ModelLoad(tf(
             Key::AsrRecognizerNone,
             &[&Path::new(dir).display().to_string()],
         ))
-    })
+    })?;
+    let recognizer = Arc::new(recognizer);
+    if let Ok(mut guard) = STREAMING_RECOGNIZER_CACHE.lock() {
+        *guard = Some(CachedRecognizer {
+            key,
+            recognizer: Arc::clone(&recognizer),
+        });
+    }
+    Ok(recognizer)
 }
 
 pub struct StreamingSliceDecoder {
-    recognizer: OnlineRecognizer,
+    recognizer: Arc<OnlineRecognizer>,
     stream_language: bool,
     source_lang: String,
 }

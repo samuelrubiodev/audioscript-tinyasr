@@ -1,7 +1,8 @@
 use crate::config::base_lang;
 use crate::glossary::{GlossaryStore, GlossaryTerm};
 
-use super::{TranslateError, Translator};
+use super::{StreamProgress, TranslateError, Translator};
+use std::sync::atomic::AtomicBool;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TermMatch {
@@ -151,7 +152,10 @@ pub fn translate_with_glossary_and_context(
     text: &str,
     context: &[String],
 ) -> Result<String, TranslateError> {
-    let terms = store.load();
+    let terms = store.load_cached();
+    if terms.is_empty() {
+        return translator.translate_with_context(text, context);
+    }
     let matches = match_terms(text, &terms, source_lang, target_lang);
     if matches.is_empty() {
         return translator.translate_with_context(text, context);
@@ -198,6 +202,214 @@ pub fn translate_with_glossary_and_context(
             translator.translate_with_context(text, context)
         }
     }
+}
+
+fn prepare_glossary_batch(
+    items: &[(&str, &[String])],
+    terms: &[GlossaryTerm],
+    source_lang: &str,
+    target_lang: &str,
+) -> (Vec<String>, Vec<Vec<(String, String)>>) {
+    let mut protected_texts: Vec<String> = Vec::with_capacity(items.len());
+    let mut item_replacements: Vec<Vec<(String, String)>> = Vec::with_capacity(items.len());
+    for (text, _) in items {
+        let matches = match_terms(text, terms, source_lang, target_lang);
+        if matches.is_empty() {
+            protected_texts.push((*text).to_owned());
+            item_replacements.push(Vec::new());
+            continue;
+        }
+        let mut prefix = "GLOSSARY".to_owned();
+        while text.contains(&prefix) {
+            prefix.push('_');
+        }
+        let mut protected = String::with_capacity(text.len() + matches.len() * 14);
+        let mut replacements: Vec<(String, String)> = Vec::with_capacity(matches.len());
+        let mut cursor = 0usize;
+        for (index, matched) in matches.iter().enumerate() {
+            protected.push_str(&text[cursor..matched.start]);
+            let placeholder = format!("[[{prefix}{index}]]");
+            protected.push_str(&placeholder);
+            replacements.push((placeholder, matched.target.clone()));
+            cursor = matched.end;
+        }
+        protected.push_str(&text[cursor..]);
+        protected_texts.push(protected);
+        item_replacements.push(replacements);
+    }
+    (protected_texts, item_replacements)
+}
+
+/// Restores completed glossary placeholders for provisional streaming text and hides
+/// any incomplete trailing or malformed placeholder marker (e.g. `[[GLOSS` or `[[GLOSSARY0]`).
+pub fn restore_glossary_streaming(text: &str, replacements: &[(String, String)]) -> String {
+    if replacements.is_empty() {
+        return text.to_owned();
+    }
+    let mut restored = text.to_owned();
+    for (placeholder, target) in replacements {
+        if restored.contains(placeholder) {
+            restored = restored.replace(placeholder, target);
+        }
+    }
+    // Strip any malformed marker sharing a placeholder prefix (e.g. single closing `]`).
+    for (placeholder, _) in replacements {
+        if let Some(stem_end) = placeholder.rfind("]]") {
+            let prefix = &placeholder[..stem_end];
+            while let Some(pos) = restored.find(prefix) {
+                let after = &restored[pos + prefix.len()..];
+                let skip = after
+                    .find(|c: char| c.is_whitespace())
+                    .unwrap_or(after.len());
+                restored.replace_range(pos..pos + prefix.len() + skip, "");
+            }
+        }
+    }
+    if let Some(open) = restored.rfind("[[") {
+        let tail = &restored[open..];
+        if !tail.contains("]]") && replacements.iter().any(|(ph, _)| ph.starts_with(tail)) {
+            restored.truncate(open);
+        }
+    } else if restored.ends_with('[') {
+        restored.pop();
+    }
+    restored
+}
+
+pub fn translate_batch_with_glossary_and_context(
+    translator: &mut dyn Translator,
+    store: &GlossaryStore,
+    source_lang: &str,
+    target_lang: &str,
+    items: &[(&str, &[String])],
+) -> Vec<Result<String, TranslateError>> {
+    if items.is_empty() {
+        return Vec::new();
+    }
+    if items.len() == 1 {
+        return vec![translate_with_glossary_and_context(
+            translator,
+            store,
+            source_lang,
+            target_lang,
+            items[0].0,
+            items[0].1,
+        )];
+    }
+
+    let terms = store.load_cached();
+    if terms.is_empty() {
+        return translator.translate_batch_with_context(items);
+    }
+
+    let (protected_texts, item_replacements) =
+        prepare_glossary_batch(items, &terms, source_lang, target_lang);
+    let batch_refs: Vec<(&str, &[String])> = protected_texts
+        .iter()
+        .zip(items.iter())
+        .map(|(text, (_, ctx))| (text.as_str(), *ctx))
+        .collect();
+    let raw_results = translator.translate_batch_with_context(&batch_refs);
+
+    finalize_glossary_batch(translator, items, &item_replacements, raw_results)
+}
+
+/// Streaming variant of `translate_batch_with_glossary_and_context`.
+/// Immediately restores completed glossary placeholders in progressive updates and
+/// suppresses incomplete trailing placeholder prefixes so users never see raw markers.
+pub fn translate_batch_streaming_with_glossary_and_context(
+    translator: &mut dyn Translator,
+    store: &GlossaryStore,
+    source_lang: &str,
+    target_lang: &str,
+    items: &[(&str, &[String])],
+    cancel: Option<&AtomicBool>,
+    on_progress: &mut dyn FnMut(StreamProgress),
+) -> Vec<Result<String, TranslateError>> {
+    if items.is_empty() {
+        return Vec::new();
+    }
+
+    let terms = store.load_cached();
+    if terms.is_empty() {
+        return translator.translate_batch_streaming(items, cancel, on_progress);
+    }
+
+    let (protected_texts, item_replacements) =
+        prepare_glossary_batch(items, &terms, source_lang, target_lang);
+    let batch_refs: Vec<(&str, &[String])> = protected_texts
+        .iter()
+        .zip(items.iter())
+        .map(|(text, (_, ctx))| (text.as_str(), *ctx))
+        .collect();
+
+    let mut last_emitted: Vec<Option<String>> = vec![None; items.len()];
+    let mut wrapped = |mut progress: StreamProgress| {
+        if let Some(replacements) = item_replacements.get(progress.item_index) {
+            if !replacements.is_empty() {
+                progress.text = restore_glossary_streaming(&progress.text, replacements);
+            }
+        }
+        let trimmed = progress.text.trim_end();
+        if trimmed.is_empty() {
+            return;
+        }
+        if let Some(prev) = last_emitted.get_mut(progress.item_index) {
+            if prev.as_deref() == Some(trimmed) {
+                return;
+            }
+            *prev = Some(trimmed.to_owned());
+        }
+        on_progress(progress);
+    };
+
+    let raw_results = translator.translate_batch_streaming(&batch_refs, cancel, &mut wrapped);
+    finalize_glossary_batch(translator, items, &item_replacements, raw_results)
+}
+
+fn finalize_glossary_batch(
+    translator: &mut dyn Translator,
+    items: &[(&str, &[String])],
+    item_replacements: &[Vec<(String, String)>],
+    raw_results: Vec<Result<String, TranslateError>>,
+) -> Vec<Result<String, TranslateError>> {
+    raw_results
+        .into_iter()
+        .enumerate()
+        .map(|(idx, res)| {
+            let replacements = &item_replacements[idx];
+            if replacements.is_empty() {
+                return res;
+            }
+            let (orig_text, orig_ctx) = items[idx];
+            match res {
+                Ok(output)
+                    if replacements
+                        .iter()
+                        .all(|(placeholder, _)| output.contains(placeholder)) =>
+                {
+                    let mut restored = output;
+                    for (placeholder, target) in replacements {
+                        restored = restored.replace(placeholder, target);
+                    }
+                    Ok(restored)
+                }
+                Err(TranslateError::Cancelled) => Err(TranslateError::Cancelled),
+                Ok(_) => {
+                    tracing::warn!(
+                        "glossary placeholders were not preserved in batch translation; falling back to plain translation"
+                    );
+                    translator.translate_with_context(orig_text, orig_ctx)
+                }
+                Err(e) => {
+                    tracing::warn!(
+                        "glossary-protected batch translation failed ({e}); retrying without glossary"
+                    );
+                    translator.translate_with_context(orig_text, orig_ctx)
+                }
+            }
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -376,6 +588,165 @@ mod tests {
             translate_with_glossary(&mut translator, &store, "en", "zh", "low latency").unwrap();
         assert!(out.contains("延迟"), "{out}");
         assert!(!out.contains("[[GLOSSARY"), "{out}");
+    }
+
+    #[test]
+    fn streaming_glossary_restores_complete_and_hides_partial_placeholders() {
+        let repl = vec![("[[GLOSSARY0]]".into(), "声稿".into())];
+        assert_eq!(restore_glossary_streaming("使用 [[GLOSS", &repl), "使用 ");
+        assert_eq!(restore_glossary_streaming("使用 [", &repl), "使用 ");
+        assert_eq!(
+            restore_glossary_streaming("使用 [[GLOSSARY0]] 很快", &repl),
+            "使用 声稿 很快"
+        );
+        assert_eq!(
+            restore_glossary_streaming("使用 [ejemplo] normal", &repl),
+            "使用 [ejemplo] normal"
+        );
+        assert_eq!(
+            restore_glossary_streaming("Bienvenidos a [[GLOSSARY0] hoy.", &repl),
+            "Bienvenidos a  hoy."
+        );
+    }
+
+    struct StreamingEchoTranslator {
+        chunks: Vec<Vec<String>>,
+        fail_on_cancel: bool,
+    }
+
+    impl Translator for StreamingEchoTranslator {
+        fn init(&mut self, _cfg: &TranslateConfig) -> Result<(), TranslateError> {
+            Ok(())
+        }
+        fn capabilities(&self) -> TranslateCaps {
+            TranslateCaps::LOCAL_LMT_FAST
+        }
+        fn translate(&mut self, text: &str) -> Result<String, TranslateError> {
+            Ok(text.to_owned())
+        }
+        fn translate_batch_streaming(
+            &mut self,
+            items: &[(&str, &[String])],
+            cancel: Option<&AtomicBool>,
+            on_progress: &mut dyn FnMut(StreamProgress),
+        ) -> Vec<Result<String, TranslateError>> {
+            let mut results = Vec::with_capacity(items.len());
+            for (idx, (text, _)) in items.iter().enumerate() {
+                if self.fail_on_cancel
+                    && cancel.is_some_and(|c| c.load(std::sync::atomic::Ordering::Relaxed))
+                {
+                    results.push(Err(TranslateError::Cancelled));
+                    continue;
+                }
+                if let Some(steps) = self.chunks.get(idx) {
+                    let mut acc = String::new();
+                    for (step, part) in steps.iter().enumerate() {
+                        acc.push_str(part);
+                        on_progress(StreamProgress {
+                            item_index: idx,
+                            step,
+                            text: acc.clone(),
+                            is_last: step + 1 == steps.len(),
+                        });
+                    }
+                    results.push(Ok(acc));
+                } else {
+                    results.push(Ok((*text).to_owned()));
+                }
+            }
+            results
+        }
+        fn shutdown(&mut self) {}
+    }
+
+    #[test]
+    fn batch_streaming_glossary_never_leaks_placeholders() {
+        let dir = std::env::temp_dir().join(format!("glossary-stream-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = GlossaryStore::new(&dir);
+        store
+            .upsert(&crate::glossary::GlossaryInput {
+                id: None,
+                source: "AudioScript".into(),
+                target: "声稿".into(),
+                source_lang: "en".into(),
+                target_lang: "es".into(),
+                note: None,
+                enabled: true,
+                case_sensitive: false,
+            })
+            .unwrap();
+
+        let mut translator = StreamingEchoTranslator {
+            chunks: vec![
+                vec!["Usando [[GLOSS".into(), "ARY0]] en ".into(), "vivo.".into()],
+                vec!["Hola mundo.".into()],
+            ],
+            fail_on_cancel: false,
+        };
+        let empty: Vec<String> = Vec::new();
+        let items = [
+            ("Using AudioScript live.", empty.as_slice()),
+            ("Hello world.", empty.as_slice()),
+        ];
+        let mut seen: Vec<(usize, String)> = Vec::new();
+        let results = translate_batch_streaming_with_glossary_and_context(
+            &mut translator,
+            &store,
+            "en",
+            "es",
+            &items,
+            None,
+            &mut |p| seen.push((p.item_index, p.text)),
+        );
+
+        assert_eq!(results[0].as_deref().unwrap(), "Usando 声稿 en vivo.");
+        assert_eq!(results[1].as_deref().unwrap(), "Hola mundo.");
+        assert!(
+            seen.iter().all(|(_, text)| !text.contains("[[GLOSS")),
+            "streaming updates must never leak partial glossary placeholder: {seen:?}"
+        );
+        assert!(
+            seen.iter().any(|(i, text)| *i == 0 && text.contains("声稿")),
+            "completed glossary term should appear during streaming: {seen:?}"
+        );
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn streaming_glossary_propagates_cancellation_without_fallback() {
+        let dir = std::env::temp_dir().join(format!("glossary-cancel-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = GlossaryStore::new(&dir);
+        store
+            .upsert(&crate::glossary::GlossaryInput {
+                id: None,
+                source: "AudioScript".into(),
+                target: "声稿".into(),
+                source_lang: "en".into(),
+                target_lang: "es".into(),
+                note: None,
+                enabled: true,
+                case_sensitive: false,
+            })
+            .unwrap();
+        let cancel = AtomicBool::new(true);
+        let mut translator = StreamingEchoTranslator {
+            chunks: vec![],
+            fail_on_cancel: true,
+        };
+        let empty: Vec<String> = Vec::new();
+        let items = [("Using AudioScript.", empty.as_slice())];
+        let results = translate_batch_streaming_with_glossary_and_context(
+            &mut translator,
+            &store,
+            "en",
+            "es",
+            &items,
+            Some(&cancel),
+            &mut |_| {},
+        );
+        assert!(matches!(results[0], Err(TranslateError::Cancelled)));
         std::fs::remove_dir_all(dir).ok();
     }
 }
