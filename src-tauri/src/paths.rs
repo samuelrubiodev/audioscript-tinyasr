@@ -283,6 +283,29 @@ pub fn locate_asr(
     } else {
         tf(Key::PathOptionalRemedyAsr, &[ENV_MODEL_DIR])
     };
+    if tier == AsrModelTier::TinyAsr {
+        let mut candidates = Vec::new();
+        let rel = entry.installed_dir();
+        add_candidate(&mut candidates, &roots.env, rel, ResolutionVia::EnvOverride);
+        add_candidate(&mut candidates, &roots.user, rel, ResolutionVia::UserData);
+        add_candidate(
+            &mut candidates,
+            &roots.user_fallback,
+            rel,
+            ResolutionVia::UserData,
+        );
+        add_candidate(
+            &mut candidates,
+            &roots.dev,
+            rel,
+            ResolutionVia::DevSourceTree,
+        );
+        return first_existing(
+            candidates,
+            &tf(Key::PathAsrLabel, &[&entry.localized_title()]),
+            &remedy,
+        );
+    }
     locate(
         roots,
         bundled,

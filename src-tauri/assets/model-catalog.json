@@ -8,11 +8,12 @@
       "title": "TinyASR (en/es/it/pt)",
       "description": "Primary streaming + full-context second-pass INT4 recognizer with built-in Silero VAD and end-of-turn head (Apache-2.0).",
       "bundled": false,
-      "downloadable": false,
+      "downloadable": true,
       "multilingual": true,
       "languages": ["en", "es", "it", "pt"],
       "install": {
-        "dir": "asr-tinyasr"
+        "dir": "asr-tinyasr",
+        "archiveRoot": "tinyasr-en-es-it-pt"
       },
       "required": {
         "asr": {
@@ -20,7 +21,14 @@
           "files": ["en-es-it-pt.tzf", "silero_vad.onnx"]
         }
       },
-      "sizes": { "installedBytes": 42000000 },
+      "archive": {
+        "url": "https://github.com/samuelrubiodev/audioscript-tinyasr/releases/download/models-v1/tinyasr-en-es-it-pt.tar.gz",
+        "format": "tar-gz",
+        "sha256": "c193b337349b468c3099621446704579de81afe56653c540f58f81edc234da13",
+        "sizeBytes": 34144152,
+        "maxExtractedBytes": 50000000
+      },
+      "sizes": { "installedBytes": 39127672 },
       "licenses": [
         {
           "component": "TelegramMessenger/TinyASR (en-es-it-pt INT4 Zipformer2/Zapformer)",

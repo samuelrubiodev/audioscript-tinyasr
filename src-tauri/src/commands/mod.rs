@@ -1348,7 +1348,16 @@ fn select_model(app: &AppHandle, id: &str) -> Result<crate::models::status::Mode
         crate::models::ModelKind::Asr => {
             let tier = AsrModelTier::parse(&entry.tier)
                 .ok_or_else(|| CmdError::BadArgs(tf(Key::CmdUnknownAsrTier, &[&entry.tier])))?;
-            crate::prefs::update(app, |p| p.asr_model_tier = tier).map_err(CmdError::Failed)?;
+            let engine = if tier == AsrModelTier::TinyAsr {
+                crate::config::EngineType::TinyAsr
+            } else {
+                crate::config::EngineType::LocalStreaming
+            };
+            crate::prefs::update(app, |p| {
+                p.asr_model_tier = tier;
+                p.asr_engine = engine;
+            })
+            .map_err(CmdError::Failed)?;
             for m in &mut list.asr {
                 m.selected = m.id == id;
             }
