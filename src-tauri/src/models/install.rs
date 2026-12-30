@@ -271,8 +271,9 @@ fn run_install(
     std::fs::create_dir_all(&downloads)?;
     std::fs::create_dir_all(&payload)?;
 
-    let need = archive
-        .size_bytes
+    let extra_download_bytes: u64 = archive.extra_files.iter().map(|f| f.size_bytes).sum();
+    let total_download_bytes = archive.size_bytes.saturating_add(extra_download_bytes);
+    let need = total_download_bytes
         .saturating_add(entry.sizes.installed_bytes)
         .saturating_add(SPARE);
     if let Some(available) = disk::available_space(&user_root) {
@@ -288,7 +289,7 @@ fn run_install(
         archive.size_bytes,
         &part,
         cancel,
-        |received, total| update_download(app, status, received, total),
+        |received, _| update_download(app, status, received, Some(total_download_bytes)),
     );
 
     if let Err(e) = result {
@@ -306,6 +307,51 @@ fn run_install(
     })() {
         discard_staging(&part, &staging_root);
         return Err(e);
+    }
+
+    let mut completed_bytes = archive.size_bytes;
+    for (idx, extra) in archive.extra_files.iter().enumerate() {
+        if extra.sha256.len() != 64 || extra.size_bytes == 0 {
+            discard_staging(&part, &staging_root);
+            return Err(ModelError::MissingChecksumInfo(entry.id.clone()));
+        }
+        let extra_part = downloads.join(format!("{job_id}-extra-{idx}.part"));
+        set_phase(app, status, ModelPhase::Downloading, None);
+        let dl_res = download::download_verified(
+            &extra.url,
+            &extra.sha256,
+            extra.size_bytes,
+            &extra_part,
+            cancel,
+            |received, _| {
+                update_download(
+                    app,
+                    status,
+                    completed_bytes.saturating_add(received),
+                    Some(total_download_bytes),
+                )
+            },
+        );
+        if let Err(e) = dl_res {
+            std::fs::remove_file(&extra_part).ok();
+            discard_staging(&part, &staging_root);
+            return Err(e);
+        }
+        set_phase(app, status, ModelPhase::Extracting, None);
+        let ex_res = extract::extract_single_file(
+            &extra_part,
+            extra.format,
+            &extra.filename,
+            &payload,
+            extra.max_extracted_bytes,
+            cancel,
+        );
+        std::fs::remove_file(&extra_part).ok();
+        if let Err(e) = ex_res {
+            discard_staging(&part, &staging_root);
+            return Err(e);
+        }
+        completed_bytes = completed_bytes.saturating_add(extra.size_bytes);
     }
 
     set_phase(app, status, ModelPhase::Validating, None);

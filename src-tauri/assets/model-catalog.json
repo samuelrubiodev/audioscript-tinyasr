@@ -12,8 +12,7 @@
       "multilingual": true,
       "languages": ["en", "es", "it", "pt"],
       "install": {
-        "dir": "asr-tinyasr",
-        "archiveRoot": "tinyasr-en-es-it-pt"
+        "dir": "asr-tinyasr"
       },
       "required": {
         "asr": {
@@ -22,11 +21,21 @@
         }
       },
       "archive": {
-        "url": "https://github.com/samuelrubiodev/audioscript-tinyasr/releases/download/models-v1/tinyasr-en-es-it-pt.tar.gz",
-        "format": "tar-gz",
-        "sha256": "c193b337349b468c3099621446704579de81afe56653c540f58f81edc234da13",
-        "sizeBytes": 34144152,
-        "maxExtractedBytes": 50000000
+        "url": "https://huggingface.co/TelegramMessenger/TinyASR/resolve/main/models/en-es-it-pt.tzf.gz",
+        "format": "gz",
+        "sha256": "7f2dcfcf16abd076769291aff538afa48ae08697c1ec69b90c7b9896f28b2e20",
+        "sizeBytes": 32201841,
+        "maxExtractedBytes": 45000000,
+        "extraFiles": [
+          {
+            "url": "https://huggingface.co/TelegramMessenger/TinyASR/resolve/main/models/silero_vad.onnx.gz",
+            "filename": "silero_vad.onnx",
+            "format": "gz",
+            "sha256": "4f4fd094f7d05a852d037c5c190c91fd2c0b87047f4f788da63ad7322e7fbc13",
+            "sizeBytes": 1936861,
+            "maxExtractedBytes": 5000000
+          }
+        ]
       },
       "sizes": { "installedBytes": 39127672 },
       "licenses": [

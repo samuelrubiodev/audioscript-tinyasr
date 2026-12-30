@@ -108,50 +108,81 @@ fn strip_root<'a>(rel: &'a Path, roots: &[&str]) -> Option<&'a Path> {
     Some(rest)
 }
 
+pub fn extract_single_file(
+    archive: &Path,
+    format: ArchiveFormat,
+    target_name: &str,
+    staging: &Path,
+    max_bytes: u64,
+    cancel: &AtomicBool,
+) -> Result<(), ModelError> {
+    let rel =
+        safe_rel_path(target_name).ok_or_else(|| ModelError::UnsafeArchive(target_name.to_owned()))?;
+    let input = File::open(archive)?;
+    let mut reader: Box<dyn Read> = match format {
+        ArchiveFormat::Raw => {
+            let metadata = input.metadata()?;
+            if max_bytes > 0 && metadata.len() > max_bytes {
+                return Err(ModelError::UnsafeArchive(tf(
+                    Key::ModelTooLarge,
+                    &[&max_bytes.to_string()],
+                )));
+            }
+            Box::new(input)
+        }
+        ArchiveFormat::Gz => Box::new(flate2::read::GzDecoder::new(input)),
+        other => {
+            return Err(ModelError::Extract(format!(
+                "unsupported single-file format: {other:?}"
+            )))
+        }
+    };
+    let dest = staging.join(rel);
+    if let Some(parent) = dest.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let mut out = File::create(&dest)?;
+    let mut buffer = [0u8; IO_CHUNK];
+    let mut written = 0u64;
+    loop {
+        if cancel.load(Ordering::SeqCst) {
+            return Err(ModelError::Cancelled);
+        }
+        let read = reader.read(&mut buffer).map_err(|e| ModelError::Extract(e.to_string()))?;
+        if read == 0 {
+            break;
+        }
+        written = written.saturating_add(read as u64);
+        if max_bytes > 0 && written > max_bytes {
+            return Err(ModelError::UnsafeArchive(tf(
+                Key::ModelTooLarge,
+                &[&max_bytes.to_string()],
+            )));
+        }
+        out.write_all(&buffer[..read])?;
+    }
+    Ok(())
+}
+
 pub fn extract_archive(
     archive: &Path,
     spec: &ExtractSpec<'_>,
     staging: &Path,
     cancel: &AtomicBool,
 ) -> Result<(), ModelError> {
-    if spec.format == ArchiveFormat::Raw {
+    if matches!(spec.format, ArchiveFormat::Raw | ArchiveFormat::Gz) {
         let name = spec
             .allowed
             .first()
             .copied()
-            .ok_or_else(|| ModelError::Extract("raw archive has no target filename".into()))?;
-        let rel = safe_rel_path(name).ok_or_else(|| ModelError::UnsafeArchive(name.to_owned()))?;
-        let metadata = std::fs::metadata(archive)?;
-        if spec.max_bytes > 0 && metadata.len() > spec.max_bytes {
-            return Err(ModelError::UnsafeArchive(tf(
-                Key::ModelTooLarge,
-                &[&spec.max_bytes.to_string()],
-            )));
-        }
-        let mut input = File::open(archive)?;
-        let dest = staging.join(rel);
-        if let Some(parent) = dest.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        let mut out = File::create(&dest)?;
-        let mut buffer = [0u8; IO_CHUNK];
-        loop {
-            if cancel.load(Ordering::SeqCst) {
-                return Err(ModelError::Cancelled);
-            }
-            let read = input.read(&mut buffer)?;
-            if read == 0 {
-                break;
-            }
-            out.write_all(&buffer[..read])?;
-        }
-        return Ok(());
+            .ok_or_else(|| ModelError::Extract("single-file archive has no target filename".into()))?;
+        return extract_single_file(archive, spec.format, name, staging, spec.max_bytes, cancel);
     }
     let file = File::open(archive)?;
     let reader: Box<dyn Read> = match spec.format {
         ArchiveFormat::TarGz => Box::new(flate2::read::GzDecoder::new(file)),
         ArchiveFormat::TarBz2 => Box::new(bzip2::read::BzDecoder::new(file)),
-        ArchiveFormat::Raw => unreachable!(),
+        ArchiveFormat::Raw | ArchiveFormat::Gz => unreachable!(),
     };
     let mut tar = tar::Archive::new(reader);
     let mut total = 0u64;
@@ -456,6 +487,50 @@ mod tests {
             std::fs::read(staging.join("embedding.onnx")).unwrap(),
             b"onnx-bytes"
         );
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn extracts_gz_file_and_enforces_size_cap() {
+        use flate2::write::GzEncoder;
+        use flate2::Compression;
+
+        let dir = std::env::temp_dir().join(format!("extract-gz-{}", uuid::Uuid::new_v4()));
+        let staging = dir.join("staging");
+        std::fs::create_dir_all(&staging).unwrap();
+        let source = dir.join("model.tzf.gz");
+        let payload = b"tinyasr-tzf-payload-bytes";
+        {
+            let f = File::create(&source).unwrap();
+            let mut enc = GzEncoder::new(f, Compression::default());
+            enc.write_all(payload).unwrap();
+            enc.finish().unwrap();
+        }
+        let cancel = AtomicBool::new(false);
+        extract_single_file(
+            &source,
+            ArchiveFormat::Gz,
+            "en-es-it-pt.tzf",
+            &staging,
+            1024,
+            &cancel,
+        )
+        .unwrap();
+        assert_eq!(
+            std::fs::read(staging.join("en-es-it-pt.tzf")).unwrap(),
+            payload
+        );
+
+        let err = extract_single_file(
+            &source,
+            ArchiveFormat::Gz,
+            "too-big.tzf",
+            &staging,
+            4,
+            &cancel,
+        )
+        .unwrap_err();
+        assert!(matches!(err, ModelError::UnsafeArchive(_)), "{err}");
         std::fs::remove_dir_all(dir).ok();
     }
 }

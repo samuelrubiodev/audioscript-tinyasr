@@ -118,12 +118,25 @@ pub struct MtRequired {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ExtraArchiveFile {
+    pub url: String,
+    pub filename: String,
+    pub format: ArchiveFormat,
+    pub sha256: String,
+    pub size_bytes: u64,
+    pub max_extracted_bytes: u64,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ArchiveSpec {
     pub url: String,
     pub format: ArchiveFormat,
     pub sha256: String,
     pub size_bytes: u64,
     pub max_extracted_bytes: u64,
+    #[serde(default)]
+    pub extra_files: Vec<ExtraArchiveFile>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -131,6 +144,7 @@ pub struct ArchiveSpec {
 pub enum ArchiveFormat {
     TarGz,
     TarBz2,
+    Gz,
     Raw,
 }
 
@@ -288,13 +302,12 @@ pub fn validate(c: &Catalog) -> Result<(), String> {
                 m.id, m.install.dir
             ));
         }
-        let raw_archive = m
-            .archive
-            .as_ref()
-            .is_some_and(|archive| archive.format == ArchiveFormat::Raw);
+        let direct_file = m.archive.as_ref().is_some_and(|archive| {
+            matches!(archive.format, ArchiveFormat::Raw | ArchiveFormat::Gz)
+        });
         if !m.bundled
             && m.downloadable
-            && !raw_archive
+            && !direct_file
             && m.install.directions.is_empty()
             && m.install.archive_roots.is_empty()
             && m.install.archive_root.is_none()

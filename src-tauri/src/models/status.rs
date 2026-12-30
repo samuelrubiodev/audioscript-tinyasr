@@ -183,7 +183,10 @@ fn base_status(entry: &CatalogEntry, selected: bool) -> ModelStatus {
         download_bytes: entry
             .archive
             .as_ref()
-            .map(|a| a.size_bytes.min(u32::MAX as u64) as u32)
+            .map(|a| {
+                let extra: u64 = a.extra_files.iter().map(|f| f.size_bytes).sum();
+                a.size_bytes.saturating_add(extra).min(u32::MAX as u64) as u32
+            })
             .unwrap_or(0),
         licenses: license_rows(entry),
         source_url: entry.source_url.clone(),
