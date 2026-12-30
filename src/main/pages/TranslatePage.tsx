@@ -44,6 +44,7 @@ import { Page } from '@/ui/Page'
 import { Select } from '@/ui/Select'
 import { SettingsGroup, SettingsRow } from '@/ui/Settings'
 import { Slider } from '@/ui/Slider'
+import { StatusBadge } from '@/ui/StatusBadge'
 import { Switch } from '@/ui/Switch'
 
 type TranslateFn = (key: MessageKey, vars?: Record<string, string | number>) => string
@@ -86,8 +87,12 @@ export function TranslatePage() {
   const { locale, t } = useI18n()
   const { list: models, setList: setModels } = useModels()
   const capturing = status === TaskStatus.Capturing
-  const showMkl = info?.platform !== 'macos' && info?.arch === 'x86_64'
+  const showCpuAccel = info?.platform !== 'macos' && info?.arch === 'x86_64'
   const mklSupported = info?.mklSupported === true
+  const dnnlSupported = info?.dnnlSupported === true
+  const isAmdCpu = info?.cpuVendor === 'amd'
+  const mklActive = mklSupported && mklEnabled
+  const dnnlActive = dnnlSupported && !mklActive
   const [dismissedCapturing, setDismissedCapturing] = useState(false)
 
   useEffect(() => {
@@ -485,20 +490,39 @@ export function TranslatePage() {
         />
       </SettingsGroup>
 
-      {showMkl && (
+      {showCpuAccel && (
         <SettingsGroup title={t('translate.advancedGroup')}>
           <SettingsRow
             icon="chip"
             title={t('translate.mklTitle')}
             description={t('translate.mklDescription')}
-            unavailableReason={!mklSupported ? t('translate.mklUnsupported') : undefined}
+            unavailableReason={
+              !mklSupported ? (isAmdCpu ? t('translate.mklIntelOnly') : t('translate.mklUnsupported')) : undefined
+            }
             control={
               <Switch
                 label={t('translate.mklTitle')}
-                checked={mklEnabled && mklSupported}
+                checked={mklActive}
                 disabled={!mklSupported}
                 onChange={setMklEnabled}
               />
+            }
+          />
+          <SettingsRow
+            icon="chip"
+            title={t('translate.dnnlTitle')}
+            description={t('translate.dnnlDescription')}
+            unavailableReason={
+              !dnnlSupported ? t('translate.dnnlUnsupported') : mklActive ? t('translate.dnnlStandbyReason') : undefined
+            }
+            control={
+              <StatusBadge tone={dnnlActive ? 'ok' : 'muted'}>
+                {dnnlActive
+                  ? t('translate.dnnlActive')
+                  : dnnlSupported
+                    ? t('translate.dnnlStandby')
+                    : t('translate.dnnlUnavailable')}
+              </StatusBadge>
             }
           />
         </SettingsGroup>

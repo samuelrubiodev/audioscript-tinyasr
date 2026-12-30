@@ -312,6 +312,15 @@ export const ptBR: Partial<Messages> = {
   'translate.mklDescription':
     'Desative para usar um backend geral mais compatível; a tradução fica um pouco mais lenta. Vale após reiniciar o app.',
   'translate.mklUnsupported': 'Não suportado por esta CPU; o backend compatível é usado automaticamente',
+  'translate.mklIntelOnly': 'Apenas para CPUs Intel; esta CPU AMD usa oneDNN automaticamente',
+  'translate.dnnlTitle': 'Aceleração AMD / CPU (oneDNN)',
+  'translate.dnnlDescription':
+    'Aceleração automática de CPU (INT8/FP32) para processadores AMD x86-64 e alternativa quando o Intel MKL está desativado.',
+  'translate.dnnlActive': 'Ativo',
+  'translate.dnnlStandby': 'Em espera',
+  'translate.dnnlUnavailable': 'Indisponível',
+  'translate.dnnlStandbyReason': 'Intel MKL está ativo; oneDNN será usado automaticamente se você desativar o MKL',
+  'translate.dnnlUnsupported': 'Não suportado por esta CPU; o backend compatível é usado automaticamente',
 
   'overlay.title': 'Sobreposição',
   'overlay.loading': 'Carregando configuração…',

@@ -307,6 +307,15 @@ export const id: Partial<Messages> = {
   'translate.mklDescription':
     'Matikan untuk memakai backend umum yang lebih kompatibel; terjemahan sedikit lebih lambat. Berlaku setelah aplikasi dimulai ulang.',
   'translate.mklUnsupported': 'Tidak didukung CPU ini; backend kompatibel dipakai otomatis',
+  'translate.mklIntelOnly': 'Khusus CPU Intel; CPU AMD ini memakai oneDNN secara otomatis',
+  'translate.dnnlTitle': 'Akselerasi AMD / CPU (oneDNN)',
+  'translate.dnnlDescription':
+    'Akselerasi CPU otomatis (INT8/FP32) untuk prosesor AMD x86-64 dan cadangan saat Intel MKL dimatikan.',
+  'translate.dnnlActive': 'Aktif',
+  'translate.dnnlStandby': 'Siaga',
+  'translate.dnnlUnavailable': 'Tidak tersedia',
+  'translate.dnnlStandbyReason': 'Intel MKL aktif; oneDNN akan dipakai otomatis jika MKL dimatikan',
+  'translate.dnnlUnsupported': 'Tidak didukung CPU ini; backend kompatibel dipakai otomatis',
 
   'overlay.title': 'Overlay',
   'overlay.loading': 'Memuat konfigurasi…',

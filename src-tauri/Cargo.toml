@@ -146,21 +146,27 @@ objc2-app-kit = { version = "0.3", default-features = false, features = [
     "libc",
 ] }
 
-[target.'cfg(not(target_os = "macos"))'.dependencies]
+[target.'cfg(all(not(target_os = "macos"), target_arch = "x86_64"))'.dependencies]
 # mkl 只在 GenuineIntel CPU 上启用（CTranslate2 的 cpu_is_genuine_intel 检查）。
-# 其余 CPU（AMD 等）少了 mkl 就一个 GEMM 后端都没有：LMT 硬编码的 int8_float32 在
-# 加载时直接报「Requested int8_float32 compute type…」，fp32 引擎也会在推理时
-# 报「No SGEMM backend on CPU」。ruy 是 ct2rs 默认特性里的跨厂商 int8/fp32 回退，
-# 不能省。
+# 非 Intel x86-64（如 AMD Ryzen）或禁用 MKL 时，CTranslate2 优先选择 oneDNN（dnnl）
+# 作为推荐的 INT8 / FP32 CPU 后端，再保留 ruy 作为兜底回退。
 # ⚠️ oneMKL 2025 起要求 AVX，2026 只把 AVX2 及以上当作受支持分支：没有 AVX2 的
 # GenuineIntel（Pentium / Celeron / Atom）第一次进入 MKL 就会以 0xc000001d 静默退出。
 # CTranslate2 的 CPU 分配器在 CT2_WITH_MKL 下无条件走 mkl_malloc（CT2_USE_MKL 只切
 # GEMM 后端），所以 ct2rs 用 [patch.crates-io] 指向带 allocator 补丁的 fork；
 # crate::cpu 在启动时按 CPU 与用户偏好（设置 → 翻译 → Intel MKL 加速）设 CT2_USE_MKL=0，
-# 关闭时 MKL 完全不会被调用，改走 ruy。
+# 关闭时 MKL 完全不会被调用，自动回落到 dnnl / ruy。
 ct2rs = { version = "0.10", default-features = false, features = [
     "tokenizers",
     "mkl",
+    "dnnl",
+    "ruy",
+] }
+
+[target.'cfg(all(not(target_os = "macos"), not(target_arch = "x86_64")))'.dependencies]
+# 非 x86-64（如 Linux/Windows ARM64）不支持 intel-onemkl-prebuild，保留跨架构 ruy 后端。
+ct2rs = { version = "0.10", default-features = false, features = [
+    "tokenizers",
     "ruy",
 ] }
 

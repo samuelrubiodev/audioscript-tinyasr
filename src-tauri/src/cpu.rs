@@ -2,6 +2,56 @@
 
 const CT2_USE_MKL: &str = "CT2_USE_MKL";
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CpuVendor {
+    Intel,
+    Amd,
+    Other,
+}
+
+impl CpuVendor {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Intel => "intel",
+            Self::Amd => "amd",
+            Self::Other => "other",
+        }
+    }
+}
+
+fn parse_vendor_bytes(bytes: &[u8; 12]) -> CpuVendor {
+    match bytes {
+        b"GenuineIntel" => CpuVendor::Intel,
+        b"AuthenticAMD" => CpuVendor::Amd,
+        _ => CpuVendor::Other,
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+pub fn cpu_vendor() -> CpuVendor {
+    let res = std::arch::x86_64::__cpuid(0);
+    let mut bytes = [0u8; 12];
+    bytes[0..4].copy_from_slice(&res.ebx.to_le_bytes());
+    bytes[4..8].copy_from_slice(&res.edx.to_le_bytes());
+    bytes[8..12].copy_from_slice(&res.ecx.to_le_bytes());
+    parse_vendor_bytes(&bytes)
+}
+
+#[cfg(target_arch = "x86")]
+pub fn cpu_vendor() -> CpuVendor {
+    let res = std::arch::x86::__cpuid(0);
+    let mut bytes = [0u8; 12];
+    bytes[0..4].copy_from_slice(&res.ebx.to_le_bytes());
+    bytes[4..8].copy_from_slice(&res.edx.to_le_bytes());
+    bytes[8..12].copy_from_slice(&res.ecx.to_le_bytes());
+    parse_vendor_bytes(&bytes)
+}
+
+#[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+pub fn cpu_vendor() -> CpuVendor {
+    CpuVendor::Other
+}
+
 /// 必须在任何 CTranslate2 调用之前执行：MKL 是否启用只在第一次调用时读取一次环境变量。
 ///
 /// ct2rs 静态链接的 Intel oneMKL 2025 起要求 AVX（官方弃用公告），2026 只把 AVX2 及以上
@@ -26,16 +76,18 @@ pub fn apply_mkl_preference(enabled: bool) {
     }
 }
 
-/// 当前平台是否编译了 MKL 后端且 CPU 能安全执行（有 AVX2）。
+/// 当前平台是否编译了 MKL 后端且 CPU 为支持 AVX2 的 Intel 处理器。
 pub fn mkl_supported() -> bool {
     mkl_platform_supported() && mkl_cpu_supported()
 }
 
+/// 当前平台是否编译了 oneDNN（DNNL）后端且 CPU 满足基线指令集要求。
+pub fn dnnl_supported() -> bool {
+    cfg!(all(not(target_os = "macos"), target_arch = "x86_64")) && ct2_usable()
+}
+
 fn mkl_platform_supported() -> bool {
-    cfg!(all(
-        not(target_os = "macos"),
-        any(target_arch = "x86", target_arch = "x86_64")
-    ))
+    cfg!(all(not(target_os = "macos"), target_arch = "x86_64"))
 }
 
 pub fn ct2_mkl_disabled() -> bool {
@@ -55,12 +107,8 @@ pub fn ct2_usable() -> bool {
     true
 }
 
-#[cfg_attr(
-    not(any(target_arch = "x86", target_arch = "x86_64")),
-    allow(dead_code)
-)]
-fn should_disable_mkl(has_avx2: bool) -> bool {
-    !has_avx2
+fn mkl_cpu_capable(vendor: CpuVendor, has_avx2: bool) -> bool {
+    vendor == CpuVendor::Intel && has_avx2
 }
 
 fn mkl_should_disable(enabled: bool, cpu_supported: bool) -> bool {
@@ -69,17 +117,12 @@ fn mkl_should_disable(enabled: bool, cpu_supported: bool) -> bool {
 
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 fn mkl_cpu_supported() -> bool {
-    !mkl_unusable()
+    mkl_cpu_capable(cpu_vendor(), std::is_x86_feature_detected!("avx2"))
 }
 
 #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
 fn mkl_cpu_supported() -> bool {
     false
-}
-
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-fn mkl_unusable() -> bool {
-    should_disable_mkl(std::is_x86_feature_detected!("avx2"))
 }
 
 fn set_native_env(key: &str, value: &str) {
@@ -105,11 +148,20 @@ mod tests {
 
     #[test]
     fn mkl_is_disabled_below_avx2_or_by_preference() {
-        assert!(should_disable_mkl(false));
-        assert!(!should_disable_mkl(true));
+        assert!(mkl_cpu_capable(CpuVendor::Intel, true));
+        assert!(!mkl_cpu_capable(CpuVendor::Intel, false));
+        assert!(!mkl_cpu_capable(CpuVendor::Amd, true));
+        assert!(!mkl_cpu_capable(CpuVendor::Other, true));
         assert!(!mkl_should_disable(true, true));
         assert!(mkl_should_disable(false, true));
         assert!(mkl_should_disable(true, false));
+    }
+
+    #[test]
+    fn parses_cpuid_vendor_strings() {
+        assert_eq!(parse_vendor_bytes(b"GenuineIntel"), CpuVendor::Intel);
+        assert_eq!(parse_vendor_bytes(b"AuthenticAMD"), CpuVendor::Amd);
+        assert_eq!(parse_vendor_bytes(b"SomeOtherCpu"), CpuVendor::Other);
     }
 
     #[test]

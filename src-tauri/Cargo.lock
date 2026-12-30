@@ -1194,6 +1194,7 @@ dependencies = [
  "cxx",
  "cxx-build",
  "intel-onemkl-prebuild",
+ "onednn-src",
  "tokenizers",
  "walkdir",
 ]
@@ -3927,6 +3928,15 @@ name = "once_cell"
 version = "1.21.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
+
+[[package]]
+name = "onednn-src"
+version = "0.1.26"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "18e0106eee3331fb2621d32d1d17e7fe06f9dfa672f9f30a0e834e89c83aa11f"
+dependencies = [
+ "cmake",
+]
 
 [[package]]
 name = "onig"

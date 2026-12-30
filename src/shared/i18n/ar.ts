@@ -295,6 +295,14 @@ export const ar: Partial<Messages> = {
   'translate.mklDescription':
     'أوقفه لاستخدام محرك عام أكثر توافقًا؛ تصبح الترجمة أبطأ قليلًا. يُطبّق بعد إعادة تشغيل التطبيق.',
   'translate.mklUnsupported': 'غير مدعوم على وحدة المعالجة هذه؛ يُستخدم المحرك المتوافق تلقائيًا',
+  'translate.mklIntelOnly': 'لمعالجات Intel فقط؛ تستخدم وحدة معالجة AMD هذه oneDNN تلقائيًا',
+  'translate.dnnlTitle': 'تسريع AMD / CPU (oneDNN)',
+  'translate.dnnlDescription': 'تسريع تلقائي للمعالج (INT8/FP32) لمعالجات AMD x86-64 وبديل عند إيقاف Intel MKL.',
+  'translate.dnnlActive': 'نشط',
+  'translate.dnnlStandby': 'احتياطي',
+  'translate.dnnlUnavailable': 'غير متاح',
+  'translate.dnnlStandbyReason': 'Intel MKL نشط حاليًا؛ يُستخدم oneDNN تلقائيًا عند إيقاف MKL',
+  'translate.dnnlUnsupported': 'غير مدعوم على وحدة المعالجة هذه؛ يُستخدم المحرك المتوافق تلقائيًا',
 
   'overlay.title': 'التراكب',
   'overlay.loading': 'جارٍ تحميل الإعدادات…',

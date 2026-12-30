@@ -310,6 +310,15 @@ export const ru: Partial<Messages> = {
   'translate.mklDescription':
     'Отключите, чтобы использовать более совместимый универсальный бэкенд; перевод будет немного медленнее. Применяется после перезапуска приложения.',
   'translate.mklUnsupported': 'Этот CPU не поддерживает функцию; совместимый бэкенд используется автоматически',
+  'translate.mklIntelOnly': 'Только для процессоров Intel; этот CPU AMD автоматически использует oneDNN',
+  'translate.dnnlTitle': 'Ускорение AMD / CPU (oneDNN)',
+  'translate.dnnlDescription':
+    'Автоматическое ускорение CPU (INT8/FP32) для процессоров AMD x86-64 и резерв при отключённом Intel MKL.',
+  'translate.dnnlActive': 'Активно',
+  'translate.dnnlStandby': 'В резерве',
+  'translate.dnnlUnavailable': 'Недоступно',
+  'translate.dnnlStandbyReason': 'Сейчас активен Intel MKL; oneDNN включится автоматически при отключении MKL',
+  'translate.dnnlUnsupported': 'Этот CPU не поддерживает функцию; совместимый бэкенд используется автоматически',
 
   'overlay.title': 'Оверлей',
   'overlay.loading': 'Загрузка настроек…',

@@ -132,7 +132,9 @@ export interface AppInfo {
   macSpeechSupported: boolean
   appAudioSupported: boolean
   overlayAlwaysOnTop: boolean
+  cpuVendor: 'intel' | 'amd' | 'other'
   mklSupported: boolean
+  dnnlSupported: boolean
   analyticsTier: AnalyticsTier
   builtAtMs: number | null
 }

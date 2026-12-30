@@ -421,6 +421,15 @@ export const en: Messages = {
   'translate.mklDescription':
     'Turn off to use a more compatible general-purpose backend. Translation is slower. Takes effect after restarting the app.',
   'translate.mklUnsupported': 'Not supported by this CPU; the compatible backend is used automatically',
+  'translate.mklIntelOnly': 'Intel CPUs only; this AMD CPU uses oneDNN automatically',
+  'translate.dnnlTitle': 'AMD / CPU acceleration (oneDNN)',
+  'translate.dnnlDescription':
+    'Automatic INT8/FP32 CPU acceleration for AMD x86-64 processors and fallback when Intel MKL is off.',
+  'translate.dnnlActive': 'Active',
+  'translate.dnnlStandby': 'Standby',
+  'translate.dnnlUnavailable': 'Unavailable',
+  'translate.dnnlStandbyReason': 'Intel MKL is active; oneDNN is used automatically if you turn MKL off',
+  'translate.dnnlUnsupported': 'Not supported by this CPU; the compatible backend is used automatically',
 
   'overlay.title': 'Overlay',
   'overlay.loading': 'Loading configuration…',

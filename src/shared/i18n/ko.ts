@@ -300,6 +300,15 @@ export const ko: Partial<Messages> = {
   'translate.mklDescription':
     '끄면 호환성이 더 좋은 범용 백엔드로 전환되어 번역이 약간 느려집니다. 앱을 다시 시작한 후 적용됩니다.',
   'translate.mklUnsupported': '이 CPU에서는 지원되지 않아 범용 백엔드를 자동으로 사용합니다',
+  'translate.mklIntelOnly': 'Intel CPU 전용입니다. 이 AMD CPU는 oneDNN을 자동으로 사용합니다',
+  'translate.dnnlTitle': 'AMD / CPU 가속(oneDNN)',
+  'translate.dnnlDescription':
+    'AMD x86-64 프로세서 및 Intel MKL 비활성화 시 자동으로 적용되는 INT8/FP32 CPU 가속 백엔드입니다.',
+  'translate.dnnlActive': '활성',
+  'translate.dnnlStandby': '대기',
+  'translate.dnnlUnavailable': '사용 불가',
+  'translate.dnnlStandbyReason': 'Intel MKL이 활성 상태입니다. MKL을 끄면 자동으로 oneDNN으로 전환됩니다',
+  'translate.dnnlUnsupported': '이 CPU에서는 지원되지 않아 범용 백엔드를 자동으로 사용합니다',
 
   'overlay.title': '오버레이',
   'overlay.loading': '설정 불러오는 중…',

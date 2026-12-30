@@ -306,6 +306,15 @@ export const ja: Partial<Messages> = {
   'translate.mklDescription':
     'オフにすると互換性の高い汎用バックエンドに切り替わり、翻訳がやや遅くなります。アプリの再起動後に反映されます。',
   'translate.mklUnsupported': 'この CPU ではサポートされていないため、汎用バックエンドを自動使用しています',
+  'translate.mklIntelOnly': 'Intel CPU 専用です。この AMD CPU では oneDNN が自動使用されます',
+  'translate.dnnlTitle': 'AMD / CPU アクセラレーション（oneDNN）',
+  'translate.dnnlDescription':
+    'AMD x86-64 CPU および Intel MKL オフ時に自動適用される INT8/FP32 CPU アクセラレーションです。',
+  'translate.dnnlActive': '有効',
+  'translate.dnnlStandby': '待機中',
+  'translate.dnnlUnavailable': '利用不可',
+  'translate.dnnlStandbyReason': 'Intel MKL が有効です。MKL をオフにすると自動的に oneDNN に切り替わります',
+  'translate.dnnlUnsupported': 'この CPU ではサポートされていないため、汎用バックエンドを自動使用しています',
 
   'overlay.title': 'オーバーレイ',
   'overlay.loading': '設定を読み込み中…',
