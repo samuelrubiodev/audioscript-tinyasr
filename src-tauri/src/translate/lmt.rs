@@ -86,10 +86,6 @@ fn flatten_line(text: &str) -> String {
     text.replace(['\r', '\n'], " ").trim().to_owned()
 }
 
-fn build_prompt(source_name: &str, target_name: &str, text: &str) -> String {
-    build_prompt_with_context(source_name, target_name, text, &[])
-}
-
 fn build_prompt_with_context(
     source_name: &str,
     target_name: &str,
@@ -321,11 +317,20 @@ mod tests {
 
     #[test]
     fn prompt_uses_the_qwen_chat_wrapper() {
-        let p = build_prompt("English", "Chinese", "hello\nworld");
+        let p = build_prompt_with_context("English", "Chinese", "hello\nworld", &[]);
         assert!(p.starts_with("<|im_start|>user\n"));
         assert!(p.contains("English: hello world"));
         assert!(!p.contains("hello\nworld"), "源码换行必须被压平：{p}");
         assert!(p.ends_with("<|im_start|>assistant\n"));
+
+        let with_ctx = build_prompt_with_context(
+            "English",
+            "Spanish",
+            "It is very fast.",
+            &["We are testing TinyASR.".into()],
+        );
+        assert!(with_ctx.contains("Context: We are testing TinyASR."));
+        assert!(with_ctx.contains("English: It is very fast."));
     }
 
     #[test]

@@ -412,7 +412,16 @@ impl AsrEngine for TinyAsrAdapter {
                 while let Ok(cmd) = cmd_rx.recv() {
                     match cmd {
                         WorkerCmd::Push { pcm, reply } => {
+                            let push_t0 = Instant::now();
                             let events = session.push(&pcm);
+                            let push_ms = push_t0.elapsed().as_millis();
+                            if push_ms >= 250 {
+                                tracing::warn!(
+                                    ms = push_ms,
+                                    samples = pcm.len(),
+                                    "TinyASR push took longer than 250ms"
+                                );
+                            }
                             let segs = handle_events(&mut mapper, events);
                             let _ = reply.send(Ok(segs));
                         }
