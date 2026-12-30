@@ -7,26 +7,35 @@ export interface AppRef {
 	name: string;
 }
 
-export enum ComputeDevice {
-	Cpu = "cpu",
-	Cuda = "cuda",
+export interface AsrCompareRequest {
+	audioPath: string;
+	sourceLang: string;
+	/** List of engines to evaluate: `"tinyasr"`, `"zipformer"`. */
+	engines?: string[];
+	asrThreads?: number;
 }
 
-export enum ComputePrecision {
-	Auto = "auto",
-	Int8 = "int8",
-	Int8Float32 = "int8-float32",
-	Float32 = "float32",
+export interface AsrEngineResult {
+	engine: string;
+	available: boolean;
+	error?: string;
+	text: string;
+	elapsedMs: number;
+	rtf?: number;
+	segments: number;
+	peakRssMb?: number;
 }
 
-export enum DisplayMode {
-	TranslationOnly = "translationOnly",
-	Bilingual = "bilingual",
-	OriginalOnly = "originalOnly",
+export interface AsrCompareResponse {
+	audioPath: string;
+	audioDurationMs: number;
+	results: AsrEngineResult[];
 }
 
 export enum EngineType {
-	TinyAsr = "tinyasr",
+	/** Primary native Rust ASR engine (TelegramMessenger/TinyASR). */
+	TinyAsr = "tiny-asr",
+	/** Secondary/legacy sherpa-onnx streaming engine (Zipformer / X-ASR / Nemotron). */
 	LocalStreaming = "local-streaming",
 	LocalWhisper = "local-whisper",
 	MacNative = "mac-native",
@@ -44,6 +53,12 @@ export interface EndpointConfig {
 	maxUtteranceMs: number;
 }
 
+export enum ComputeDevice {
+	Cpu = "cpu",
+	/** Reserved for future GPU acceleration (e.g. GTX 1660 Super / sm_75). */
+	Cuda = "cuda",
+}
+
 export interface AsrConfig {
 	engineType: EngineType;
 	sourceLang: string;
@@ -51,9 +66,9 @@ export interface AsrConfig {
 	modelDir?: string;
 	remoteApi?: RemoteApiConfig;
 	endpoint: EndpointConfig;
-	device?: ComputeDevice;
+	device: ComputeDevice;
 	maxThreads?: number;
-	lowCpu?: boolean;
+	lowCpu: boolean;
 }
 
 export interface AudioProcessInfo {
@@ -259,17 +274,57 @@ export interface PermissionSnapshot {
 	microphonePromptable: boolean;
 }
 
+export enum MtModelTier {
+	Base = "base",
+	Multilingual = "multilingual",
+	/** Primary translation model: NiuTrans/LMT-60-0.6B (Apache-2.0, CT2 INT8). */
+	LmtFast = "lmt-fast",
+	LmtHigh = "lmt-high",
+}
+
+export enum ComputePrecision {
+	Auto = "auto",
+	Int8 = "int8",
+	Int8Float32 = "int8-float32",
+	Float32 = "float32",
+}
+
+export enum ZhScript {
+	Simplified = "simplified",
+	Traditional = "traditional",
+}
+
+export interface PlaygroundTranslateRequest {
+	text: string;
+	sourceLang: string;
+	targetLang: string;
+	mtModelTier?: MtModelTier;
+	precision?: ComputePrecision;
+	device?: ComputeDevice;
+	maxThreads?: number;
+	context?: string[];
+	useGlossary?: boolean;
+	zhScript?: ZhScript;
+}
+
+export interface PlaygroundTranslateResponse {
+	translation: string;
+	latencyMs: number;
+	promptChars: number;
+	outputChars: number;
+	modelTier: string;
+	precision: string;
+	device: string;
+	threads: number;
+	contextUsed: number;
+}
+
 export enum TranslateEngine {
 	Off = "off",
 	LocalNmt = "local-nmt",
 	MacTranslation = "mac-translation",
 	RemoteApi = "remote-api",
 	Mock = "mock",
-}
-
-export enum ZhScript {
-	Simplified = "simplified",
-	Traditional = "traditional",
 }
 
 export enum Theme {
@@ -311,7 +366,9 @@ export interface WindowGeometry {
 }
 
 export enum AsrModelTier {
-	TinyAsr = "tinyasr",
+	/** Primary TinyASR INT4 model pack (en/es/it/pt). */
+	TinyAsr = "tiny-asr",
+	/** Secondary sherpa-onnx Zipformer small bilingual zh-en model. */
 	Builtin = "builtin",
 	HighAccuracy = "high-accuracy",
 	XAsr = "x-asr",
@@ -319,11 +376,10 @@ export enum AsrModelTier {
 	Qwen3 = "qwen3",
 }
 
-export enum MtModelTier {
-	Base = "base",
-	Multilingual = "multilingual",
-	LmtFast = "lmt-fast",
-	LmtHigh = "lmt-high",
+export enum DisplayMode {
+	TranslationOnly = "translationOnly",
+	Bilingual = "bilingual",
+	OriginalOnly = "originalOnly",
 }
 
 export interface Preferences {
@@ -397,59 +453,10 @@ export interface TranslateConfig {
 	zhScript: ZhScript;
 	modelDir?: string;
 	mtModelTier: MtModelTier;
-	device?: ComputeDevice;
-	precision?: ComputePrecision;
+	device: ComputeDevice;
+	precision: ComputePrecision;
 	maxThreads?: number;
-	contextWindow?: number;
-}
-
-export interface PlaygroundTranslateRequest {
-	text: string;
-	sourceLang: string;
-	targetLang: string;
-	mtModelTier?: MtModelTier;
-	precision?: ComputePrecision;
-	device?: ComputeDevice;
-	maxThreads?: number;
-	context?: string[];
-	useGlossary?: boolean;
-	zhScript?: ZhScript;
-}
-
-export interface PlaygroundTranslateResponse {
-	translation: string;
-	latencyMs: number;
-	promptChars: number;
-	outputChars: number;
-	modelTier: string;
-	precision: string;
-	device: string;
-	threads: number;
-	contextUsed: number;
-}
-
-export interface AsrCompareRequest {
-	audioPath: string;
-	sourceLang: string;
-	engines?: string[];
-	asrThreads?: number;
-}
-
-export interface AsrEngineResult {
-	engine: string;
-	available: boolean;
-	error?: string;
-	text: string;
-	elapsedMs: number;
-	rtf?: number;
-	segments: number;
-	peakRssMb?: number;
-}
-
-export interface AsrCompareResponse {
-	audioPath: string;
-	audioDurationMs: number;
-	results: AsrEngineResult[];
+	contextWindow: number;
 }
 
 export interface SessionConfig {
