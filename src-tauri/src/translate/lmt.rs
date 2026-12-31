@@ -7,8 +7,8 @@ use std::time::{Duration, Instant};
 use ct2rs::tokenizers::hf::Tokenizer as HfTokenizer;
 
 use super::{
-    apply_zh_script, load_hf_tokenizer, resolve_compute_type, resolve_threads,
-    validate_compute_device, warm_text, StreamMetrics, StreamProgress, TranslateCaps,
+    apply_zh_script, load_hf_tokenizer, resolve_compute_type, resolve_ct2_device, resolve_threads,
+    validate_cuda_compute_device, warm_text, StreamMetrics, StreamProgress, TranslateCaps,
     TranslateError, Translator,
 };
 use crate::config::{base_lang, MtModelTier, TranslateConfig, ZhScript};
@@ -620,7 +620,7 @@ impl LmtTranslator {
 
 impl Translator for LmtTranslator {
     fn init(&mut self, cfg: &TranslateConfig) -> Result<(), TranslateError> {
-        validate_compute_device(cfg.device)?;
+        validate_cuda_compute_device(cfg.device)?;
 
         let (source_name, target_name) = match (
             lmt_language(&cfg.source_lang),
@@ -642,9 +642,11 @@ impl Translator for LmtTranslator {
         let dir = self.model_root.clone();
         self.check_model_dir(&dir)?;
 
+        let device = resolve_ct2_device(cfg.device);
         let compute_type = resolve_compute_type(cfg.precision);
         let threads = resolve_threads(cfg.max_threads);
         let config = ct2rs::Config {
+            device,
             compute_type,
             num_threads_per_replica: threads,
             ..Default::default()

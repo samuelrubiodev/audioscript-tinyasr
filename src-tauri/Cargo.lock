@@ -1187,7 +1187,7 @@ dependencies = [
 [[package]]
 name = "ct2rs"
 version = "0.10.1"
-source = "git+https://github.com/niyongsheng/ctranslate2-rs?rev=c1317dc6f71c6103b72851f71ddac13e4cacc155#c1317dc6f71c6103b72851f71ddac13e4cacc155"
+source = "git+https://github.com/samuelrubiodev/ctranslate2-rs?rev=b0f5c0b1c34c868b385f1147d9f38e992631fa38#b0f5c0b1c34c868b385f1147d9f38e992631fa38"
 dependencies = [
  "anyhow",
  "cmake",

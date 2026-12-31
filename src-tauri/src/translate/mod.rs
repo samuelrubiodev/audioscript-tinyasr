@@ -207,9 +207,46 @@ pub(crate) fn resolve_compute_type(precision: ComputePrecision) -> ct2rs::Comput
 pub(crate) fn validate_compute_device(device: ComputeDevice) -> Result<(), TranslateError> {
     match device {
         ComputeDevice::Cpu => Ok(()),
+        #[cfg(feature = "cuda")]
         ComputeDevice::Cuda => Err(TranslateError::PlatformUnavailable(
-            "CUDA acceleration is not enabled in this CPU build (planned for future GTX 1660 Super / sm_75 support)".into(),
+            "CUDA device selection is currently implemented only for LMT-60 Fast".into(),
         )),
+        #[cfg(not(feature = "cuda"))]
+        ComputeDevice::Cuda => Err(TranslateError::PlatformUnavailable(
+            "CUDA acceleration is not enabled in this CPU build (compile with --features cuda for GTX 1660 Super / sm_75 support)".into(),
+        )),
+    }
+}
+
+pub(crate) fn validate_cuda_compute_device(device: ComputeDevice) -> Result<(), TranslateError> {
+    match device {
+        ComputeDevice::Cpu => Ok(()),
+        #[cfg(feature = "cuda")]
+        ComputeDevice::Cuda => {
+            if ct2rs::sys::get_device_count(ct2rs::Device::CUDA) > 0 {
+                Ok(())
+            } else {
+                Err(TranslateError::PlatformUnavailable(
+                    "CUDA build enabled, but no compatible CUDA device was detected".into(),
+                ))
+            }
+        }
+        #[cfg(not(feature = "cuda"))]
+        ComputeDevice::Cuda => Err(TranslateError::PlatformUnavailable(
+            "CUDA acceleration is not enabled in this CPU build (compile with --features cuda for GTX 1660 Super / sm_75 support)".into(),
+        )),
+    }
+}
+
+pub(crate) fn resolve_ct2_device(device: ComputeDevice) -> ct2rs::Device {
+    match device {
+        ComputeDevice::Cpu => ct2rs::Device::CPU,
+        #[cfg(feature = "cuda")]
+        ComputeDevice::Cuda => ct2rs::Device::CUDA,
+        #[cfg(not(feature = "cuda"))]
+        ComputeDevice::Cuda => {
+            unreachable!("validate_cuda_compute_device rejects CUDA in CPU-only builds")
+        }
     }
 }
 
@@ -359,5 +396,25 @@ mod tests {
     #[test]
     fn natural_repetition_in_real_speech_survives() {
         assert!(degenerate_translation("这个真的很重要很重要").is_none());
+    }
+
+    #[test]
+    fn cpu_device_is_always_allowed_and_maps_to_ct2_cpu() {
+        assert!(validate_compute_device(ComputeDevice::Cpu).is_ok());
+        assert!(validate_cuda_compute_device(ComputeDevice::Cpu).is_ok());
+        assert_eq!(resolve_ct2_device(ComputeDevice::Cpu), ct2rs::Device::CPU);
+    }
+
+    #[cfg(not(feature = "cuda"))]
+    #[test]
+    fn cuda_device_is_rejected_in_cpu_only_build() {
+        assert!(matches!(
+            validate_compute_device(ComputeDevice::Cuda),
+            Err(TranslateError::PlatformUnavailable(_))
+        ));
+        assert!(matches!(
+            validate_cuda_compute_device(ComputeDevice::Cuda),
+            Err(TranslateError::PlatformUnavailable(_))
+        ));
     }
 }
