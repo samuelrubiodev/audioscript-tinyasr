@@ -37,6 +37,7 @@ const LANGS = [
 
 export function PlaygroundPage() {
   const {
+    info,
     asrEngine,
     setAsrEngine,
     computeDevice,
@@ -54,6 +55,11 @@ export function PlaygroundPage() {
     mtModelTier,
     setMtModelTier,
   } = useStore()
+  const cudaLabel = info?.cudaAvailable
+    ? `CUDA (${info.cudaDeviceName ?? 'GPU'})`
+    : info?.cudaCompiled
+      ? 'CUDA (no disponible)'
+      : 'CUDA (compilación CPU)'
 
   // Translation Playground state
   const [text, setText] = useState('Hello everyone. Today we are testing local real-time translation with LMT-60 Fast.')
@@ -142,7 +148,7 @@ export function PlaygroundPage() {
     <Page title="Diagnóstico y pruebas">
       <SettingsGroup
         title="Motores, recursos y contexto"
-        footer="La ejecución inicial usa CPU. CUDA queda preparado en la arquitectura para futuras versiones (GTX 1660 Super / sm_75)."
+        footer="CPU es el dispositivo predeterminado. CUDA (cuando se compila con --features cuda) se aplica exclusivamente al traductor LMT; ASR y VAD permanecen en CPU."
       >
         <SettingsRow
           title="Motor ASR principal"
@@ -183,7 +189,7 @@ export function PlaygroundPage() {
                 onChange={(e) => setComputeDevice(e.target.value as ComputeDevice)}
               >
                 <option value={ComputeDevice.Cpu}>CPU</option>
-                <option value={ComputeDevice.Cuda}>CUDA (planificado)</option>
+                <option value={ComputeDevice.Cuda}>{cudaLabel}</option>
               </select>
               <select
                 className="rounded-[var(--radius-ctl)] border border-[var(--color-border-subtle)] bg-[var(--color-surface-1)] px-2 py-1 text-sm"
@@ -191,9 +197,11 @@ export function PlaygroundPage() {
                 onChange={(e) => setComputePrecision(e.target.value as ComputePrecision)}
               >
                 <option value={ComputePrecision.Int8Float32}>INT8 + FP32</option>
+                <option value={ComputePrecision.Int8Float16}>INT8 + FP16 (CUDA)</option>
                 <option value={ComputePrecision.Int8}>INT8</option>
-                <option value={ComputePrecision.Auto}>Auto</option>
+                <option value={ComputePrecision.Float16}>FP16 (CUDA)</option>
                 <option value={ComputePrecision.Float32}>FP32</option>
+                <option value={ComputePrecision.Auto}>Auto</option>
               </select>
             </div>
           }

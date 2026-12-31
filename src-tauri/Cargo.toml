@@ -24,6 +24,12 @@ path = "src/main.rs"
 name = "audioscript-bench"
 path = "src/bench.rs"
 
+[features]
+# Opt-in CUDA backend for CTranslate2 (sm_75 / GTX 1660 Super target).
+# Enables dynamic cuBLAS loading and compressed fatbins; cuDNN and Flash Attention stay disabled.
+# Requires CUDA_TOOLKIT_ROOT_DIR (e.g. /opt/cuda-12.8) and host GCC <= 14 when enabled.
+cuda = ["ct2rs/cuda", "ct2rs/cuda-dynamic-loading", "ct2rs/cuda-small-binary"]
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
@@ -204,8 +210,13 @@ winreg = "0.56"
 # ⚠️ 上游 CTranslate2 的 CPU 分配器是编译期选择的：带 mkl 编译时永远走 mkl_malloc，
 # CT2_USE_MKL=0 只切 GEMM，无 AVX 的机器仍会在模型加载时 0xc000001d。fork 里改成按
 # mayiuse_mkl() 选分配器；上游合并前不要删，升级 ct2rs 时也要确认补丁仍在。
+# Forked from niyongsheng/ctranslate2-rs @ c1317dc (branch cuda-thrust-cccl-2.7.0)
+# to pin its CTranslate2 submodule to samuelrubiodev/CTranslate2 @ b4e743dd, which
+# preserves the runtime MKL allocator fix (a353c14e), keeps third_party/thrust
+# (CCCL 2.7.0) enabled, skips third_party/cutlass (update = none), and persists
+# the TU116/TU117 Tensor Core PCI exception table (scripts/patches/).
 [patch.crates-io]
-ct2rs = { git = "https://github.com/niyongsheng/ctranslate2-rs", rev = "c1317dc6f71c6103b72851f71ddac13e4cacc155" }
+ct2rs = { git = "https://github.com/samuelrubiodev/ctranslate2-rs", rev = "dfe6c6b8d5137f3e62f79d0bbd986b69ad802707" }
 
 # tinyasr contains pure-Rust SIMD kernels that are ~25x slower without -O3;
 # optimize it even in dev builds so `tauri dev` keeps up with real-time audio.

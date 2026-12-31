@@ -322,6 +322,17 @@ export const es: Partial<Messages> = {
   'translate.dnnlUnavailable': 'No disponible',
   'translate.dnnlStandbyReason': 'Intel MKL está activo; oneDNN se usará automáticamente si desactivas MKL',
   'translate.dnnlUnsupported': 'Esta CPU no lo admite; se usa automáticamente el motor compatible',
+  'translate.deviceTitle': 'Dispositivo de cálculo de traducción (LMT)',
+  'translate.deviceDescription':
+    'Solo se aplica a la traducción LMT; ASR y VAD se ejecutan siempre en CPU. Si eliges CUDA y no está disponible, se mostrará un error explícito sin cambiar silenciosamente a CPU.',
+  'translate.deviceCpu': 'CPU (predeterminado)',
+  'translate.deviceCuda': 'CUDA (GPU NVIDIA)',
+  'translate.deviceCudaNotCompiled': 'Compilación solo CPU; compila con --features cuda para habilitar CUDA',
+  'translate.deviceCudaUnavailable': 'CUDA no está disponible',
+  'translate.precisionTitle': 'Precisión de cálculo de traducción',
+  'translate.precisionDescription':
+    'Controla la precisión de CTranslate2. FP16 e INT8+FP16 requieren CUDA; en CPU el valor predeterminado es INT8+FP32.',
+  'translate.precisionAuto': 'Auto (CTranslate2 AUTO)',
 
   'overlay.title': 'Superposición',
   'overlay.loading': 'Cargando configuración…',

@@ -11,6 +11,7 @@ pub fn log_startup(prefs: &Preferences) {
         .unwrap_or(0);
     let webview = tauri::webview_version().unwrap_or_default();
     let system_locale = sys_locale::get_locale().unwrap_or_default();
+    let cuda = crate::translate::probe_cuda();
 
     tracing::info!(
         version = env!("CARGO_PKG_VERSION"),
@@ -20,6 +21,12 @@ pub fn log_startup(prefs: &Preferences) {
         cpu = %cpu,
         cpu_features = %cpu_features(),
         ct2_mkl = if crate::cpu::ct2_mkl_disabled() { "off" } else { "auto" },
+        cuda_compiled = cuda.compiled,
+        cuda_available = cuda.available,
+        cuda_device = cuda.device_name.as_deref().unwrap_or("none"),
+        cuda_cc = cuda.compute_capability.as_deref().unwrap_or("none"),
+        cuda_vram_mb = cuda.vram_total_mb.unwrap_or(0),
+        cuda_cublas = cuda.cublas_loadable,
         cores,
         memory_mb,
         webview = %webview,
@@ -38,6 +45,8 @@ pub fn log_startup(prefs: &Preferences) {
         asr_model_tier = prefs.asr_model_tier.as_str(),
         translate_engine = prefs.translate_engine.as_str(),
         mt_model_tier = prefs.mt_model_tier.as_str(),
+        compute_device = prefs.compute_device.as_str(),
+        compute_precision = prefs.compute_precision.as_str(),
         source_lang = %prefs.source_lang,
         target_lang = %prefs.target_lang,
         zh_script = prefs.zh_script.as_str(),

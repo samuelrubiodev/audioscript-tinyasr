@@ -400,6 +400,17 @@ export const zhCN = {
   'translate.dnnlUnavailable': '不可用',
   'translate.dnnlStandbyReason': '当前正在使用 Intel MKL；关闭 MKL 后将自动切换为 oneDNN',
   'translate.dnnlUnsupported': '当前 CPU 不支持，已自动使用通用后端',
+  'translate.deviceTitle': '翻译计算设备（LMT）',
+  'translate.deviceDescription':
+    '仅应用于 LMT 翻译模型；ASR 与 VAD 始终在 CPU 上运行。若所选 CUDA 设备不可用，将明确报错且不会静默回退到 CPU。',
+  'translate.deviceCpu': 'CPU（默认）',
+  'translate.deviceCuda': 'CUDA（NVIDIA GPU）',
+  'translate.deviceCudaNotCompiled': '当前为 CPU-only 构建；如需使用 CUDA，请使用 --features cuda 重新编译',
+  'translate.deviceCudaUnavailable': 'CUDA 不可用',
+  'translate.precisionTitle': '翻译计算精度',
+  'translate.precisionDescription':
+    '控制 CTranslate2 的权重与计算精度。FP16 / INT8+FP16 仅支持 CUDA；CPU 默认使用 INT8+FP32。',
+  'translate.precisionAuto': '自动（CTranslate2 AUTO）',
 
   'overlay.title': '悬浮窗',
   'overlay.loading': '读取配置中…',

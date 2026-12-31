@@ -55,7 +55,7 @@ export interface EndpointConfig {
 
 export enum ComputeDevice {
 	Cpu = "cpu",
-	/** Reserved for future GPU acceleration (e.g. GTX 1660 Super / sm_75). */
+	/** Opt-in NVIDIA CUDA acceleration for LMT-60 translation (requires `--features cuda`). */
 	Cuda = "cuda",
 }
 
@@ -286,6 +286,8 @@ export enum ComputePrecision {
 	Auto = "auto",
 	Int8 = "int8",
 	Int8Float32 = "int8-float32",
+	Int8Float16 = "int8-float16",
+	Float16 = "float16",
 	Float32 = "float32",
 }
 
