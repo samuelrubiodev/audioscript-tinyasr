@@ -210,13 +210,13 @@ winreg = "0.56"
 # ⚠️ 上游 CTranslate2 的 CPU 分配器是编译期选择的：带 mkl 编译时永远走 mkl_malloc，
 # CT2_USE_MKL=0 只切 GEMM，无 AVX 的机器仍会在模型加载时 0xc000001d。fork 里改成按
 # mayiuse_mkl() 选分配器；上游合并前不要删，升级 ct2rs 时也要确认补丁仍在。
-# Forked from niyongsheng/ctranslate2-rs @ c1317dc solely to pin its
-# CTranslate2 submodule to niyongsheng/CTranslate2 @ a353c14e (preserves the
-# runtime MKL allocator fix and keeps third_party/thrust CCCL 2.7.0 enabled
-# without needing a separate CTranslate2 fork). third_party/cutlass is fetched
-# by Cargo but never included or compiled when flash-attention is disabled.
+# Forked from niyongsheng/ctranslate2-rs @ c1317dc (branch cuda-thrust-cccl-2.7.0)
+# to pin its CTranslate2 submodule to samuelrubiodev/CTranslate2 @ b4e743dd, which
+# preserves the runtime MKL allocator fix (a353c14e), keeps third_party/thrust
+# (CCCL 2.7.0) enabled, skips third_party/cutlass (update = none), and persists
+# the TU116/TU117 Tensor Core PCI exception table (scripts/patches/).
 [patch.crates-io]
-ct2rs = { git = "https://github.com/samuelrubiodev/ctranslate2-rs", rev = "b0f5c0b1c34c868b385f1147d9f38e992631fa38" }
+ct2rs = { git = "https://github.com/samuelrubiodev/ctranslate2-rs", rev = "dfe6c6b8d5137f3e62f79d0bbd986b69ad802707" }
 
 # tinyasr contains pure-Rust SIMD kernels that are ~25x slower without -O3;
 # optimize it even in dev builds so `tauri dev` keeps up with real-time audio.

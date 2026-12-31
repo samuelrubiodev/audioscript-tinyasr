@@ -6,6 +6,7 @@
 #   scripts/build-cuda.fish [opciones]
 #
 # Opciones:
+#   --dev        Inicia AudioScript en modo desarrollo (Tauri + Vite + CUDA en una terminal)
 #   --release    Compila en perfil release
 #   --check      Ejecuta `cargo check` en lugar de `cargo build`
 #   --test       Ejecuta `cargo test --lib translate::tests`
@@ -32,28 +33,57 @@ set -l cxx_bin (test -n "$CXX"; and echo "$CXX"; or echo "/usr/bin/g++-14")
 
 set -l action "build"
 set -l profile "debug"
+set -l do_dev 0
+set -l do_check 0
+set -l do_test 0
+set -l do_release 0
 set -l do_inspect 0
 set -l do_run 0
 set -l cargo_args
 
 for arg in $argv
     switch $arg
+        case --dev
+            set action "dev"
+            set do_dev 1
         case --release
             set profile "release"
+            set do_release 1
         case --check
             set action "check"
+            set do_check 1
         case --test
             set action "test"
+            set do_test 1
         case --inspect
             set do_inspect 1
         case --run
             set do_run 1
         case -h --help
-            sed -n '2,21p' (status filename) | string replace -r '^# ?' ''
+            sed -n '2,22p' (status filename) | string replace -r '^# ?' ''
             exit 0
         case '*'
             set -a cargo_args $arg
     end
+end
+
+# Validación de combinaciones ambiguas
+if test $do_dev -eq 1
+    if test $do_release -eq 1 -o $do_check -eq 1 -o $do_test -eq 1 -o $do_run -eq 1 -o $do_inspect -eq 1
+        echo "Error: --dev no se puede combinar con --release, --check, --test, --run ni --inspect." >&2
+        echo "Uso: scripts/build-cuda.fish --dev" >&2
+        exit 2
+    end
+end
+
+if test $do_check -eq 1 -a $do_test -eq 1
+    echo "Error: --check y --test son mutuamente excluyentes." >&2
+    exit 2
+end
+
+if test $do_check -eq 1 -a $do_run -eq 1
+    echo "Error: --check no genera binario ejecutable, no se puede combinar con --run." >&2
+    exit 2
 end
 
 # Comprobaciones previas antes de invocar Cargo
@@ -83,12 +113,19 @@ end
 set -l nvcc_ver ("$cuda_root/bin/nvcc" --version | string match -r 'release [0-9.]+, V[0-9.]+' | head -n 1)
 set -l gcc_ver ("$cc_bin" --version | head -n 1)
 
+set -l cargo_features "cuda"
+if test "$action" = "build" -a "$profile" = "release"
+    # Sin `tauri/custom-protocol`, un `cargo build --release` directo compila con
+    # `cfg(dev)=true` y apunta a `http://localhost:5183` en lugar de embeber `../dist`.
+    set cargo_features "cuda,tauri/custom-protocol"
+end
+
 echo "==> Configuracion CUDA experimental (solo para este comando)"
 echo "    CUDA_TOOLKIT_ROOT_DIR = $cuda_root ($nvcc_ver)"
 echo "    CUDA_ARCH_LIST        = $cuda_arch"
 echo "    CC                    = $cc_bin ($gcc_ver)"
 echo "    CXX                   = $cxx_bin"
-echo "    Cargo action/profile  = $action / $profile (features: cuda)"
+echo "    Cargo action/profile  = $action / $profile (features: $cargo_features)"
 
 if command -q nvidia-smi
     nvidia-smi --query-gpu=name,driver_version --format=csv,noheader | sed 's/^/    GPU                   = /'
@@ -117,18 +154,39 @@ if test -n "$CMAKE_PARALLEL"
     set -a env_args "CMAKE_PARALLEL=$CMAKE_PARALLEL"
 end
 
+set -l cuda_lib "$cuda_root/lib64"
+set -l ld_path "$cuda_lib"
+if test -n "$LD_LIBRARY_PATH"
+    set ld_path "$cuda_lib:$LD_LIBRARY_PATH"
+end
+
 set -l profile_flag
 if test "$profile" = "release"
     set profile_flag "--release"
 end
 
 switch $action
+    case dev
+        if not command -q pnpm
+            echo "Error: no se encontró pnpm en PATH (requerido por --dev para Tauri y Vite)." >&2
+            exit 1
+        end
+        echo "    LD_LIBRARY_PATH       = $ld_path"
+        echo "==> Iniciando AudioScript en modo desarrollo (Tauri ejecutará beforeDevCommand: pnpm dev)"
+        cd "$repo_root"; and exec env $env_args "LD_LIBRARY_PATH=$ld_path" pnpm tauri dev --features=cuda $cargo_args
     case check
-        env $env_args cargo check --manifest-path "$manifest" --features cuda $profile_flag $cargo_args
+        env $env_args cargo check --manifest-path "$manifest" --features "$cargo_features" $profile_flag $cargo_args
     case test
-        env $env_args cargo test --manifest-path "$manifest" --features cuda $profile_flag --lib translate::tests $cargo_args
+        env $env_args cargo test --manifest-path "$manifest" --features "$cargo_features" $profile_flag --lib translate::tests $cargo_args
     case build
-        env $env_args cargo build --manifest-path "$manifest" --features cuda $profile_flag $cargo_args
+        if test "$profile" = "release"
+            if not test -f "$repo_root/dist/index.html"; or not test -f "$repo_root/dist/overlay.html"
+                echo "Error: falta dist/index.html o dist/overlay.html para empaquetar el frontend en release." >&2
+                echo "Ejecuta primero: pnpm build" >&2
+                exit 1
+            end
+        end
+        env $env_args cargo build --manifest-path "$manifest" --features "$cargo_features" $profile_flag $cargo_args
 end
 or exit $status
 
@@ -153,11 +211,6 @@ if test $do_run -eq 1
     if not test -f "$bin_path"
         echo "Error: no se encontró el binario $bin_path" >&2
         exit 1
-    end
-    set -l cuda_lib "$cuda_root/lib64"
-    set -l ld_path "$cuda_lib"
-    if test -n "$LD_LIBRARY_PATH"
-        set ld_path "$cuda_lib:$LD_LIBRARY_PATH"
     end
     echo "==> Ejecutando $bin_path con LD_LIBRARY_PATH=$ld_path"
     env "LD_LIBRARY_PATH=$ld_path" "$bin_path"

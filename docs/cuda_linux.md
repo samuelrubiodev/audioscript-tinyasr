@@ -10,10 +10,10 @@ Esta guía documenta cómo instalar **CUDA Toolkit 12.8.1** en una ruta aislada,
 
 | Componente | Versión / Commit | Notas |
 | --- | --- | --- |
-| `ct2rs` | `0.10.1` (`samuelrubiodev/ctranslate2-rs` @ `b0f5c0b1c34c868b385f1147d9f38e992631fa38`) | Fork mínimo para fijar el submódulo `CTranslate2` |
-| `CTranslate2` | `v4.8.2` + fix MKL (`niyongsheng/CTranslate2` @ `a353c14ed1b9cb3a028311ea51b181b8fc838185`) | Conserva la selección en runtime del allocator MKL |
+| `ct2rs` | `0.10.1` (`samuelrubiodev/ctranslate2-rs` @ `dfe6c6b8d5137f3e62f79d0bbd986b69ad802707`, rama `cuda-thrust-cccl-2.7.0`) | Fija el submódulo `CTranslate2` al fork persistente con el parche PCI |
+| `CTranslate2` | `v4.8.2` + fix MKL + parche PCI (`samuelrubiodev/CTranslate2` @ `b4e743dd90c9fda74d657ed256cf434c96adb111`, rama `cuda-thrust-cccl-2.7.0`) | Conserva la selección en runtime del allocator MKL (`a353c14e`) y la tabla TU116/TU117 |
 | `third_party/thrust` | **CCCL 2.7.0** (`b5fe509fd11a925f90d6495176707cc1184eed9d`) | Obligatorio al compilar con `WITH_CUDA=ON` (`cub/`, `thrust/`, `libcudacxx/`) |
-| `third_party/cutlass` | `bbe579a9e3beb6ea6626d9227ec32d0dae119a49` | Descargado por Cargo (~150 MB), **no se compila** sin `flash-attention` |
+| `third_party/cutlass` | `bbe579a9e3beb6ea6626d9227ec32d0dae119a49` | Omitido por Cargo (`update = none`); no se usa sin `flash-attention` |
 | **CUDA Toolkit** | **12.8.1** (`nvcc` `V12.8.93`, `cuBLAS` `12.8.4.1`) | Versión oficial de referencia de CTranslate2 v4.8.2 |
 | **Host compiler (`nvcc`)** | **GCC/G++ 14** (rango oficial de CUDA 12.8: GCC 6–14) | Se mantiene separado del compilador del sistema |
 | **cuDNN / Flash Attention** | **Desactivados** | cuDNN es opcional desde CTranslate2 v4.6.3; Flash Attention es solo `sm_80+` |
@@ -175,10 +175,14 @@ sudo rm -rf /opt/cuda-12.8
 El script [scripts/build-cuda.fish](../scripts/build-cuda.fish) valida rutas, versiones de `nvcc` y `gcc-14`, y exporta las variables **únicamente** para ese comando de Cargo:
 
 ```fish
+# Iniciar desarrollo desde una sola terminal (Tauri ejecuta beforeDevCommand: pnpm dev)
+scripts/build-cuda.fish --dev
+
 # Compilar en debug (GTX 1660 SUPER / sm_75) e inspeccionar dependencias
 scripts/build-cuda.fish --inspect
 
-# Compilar en release
+# Compilar en release (requiere `pnpm build` previo; activa `tauri/custom-protocol`)
+pnpm build
 scripts/build-cuda.fish --release --inspect
 
 # Solo comprobación rápida de tipos/enlaces
@@ -187,7 +191,7 @@ scripts/build-cuda.fish --check
 # Ejecutar tests de traducción compilados con CUDA
 scripts/build-cuda.fish --test
 
-# Ejecutar la app pasando LD_LIBRARY_PATH solo a ese proceso
+# Ejecutar el binario release local con frontend embebido y LD_LIBRARY_PATH aislado
 scripts/build-cuda.fish --release --run
 
 # Sobrescribir valores en otras GPUs o distros (ej. Ubuntu con GCC 13 y RTX 4070)
@@ -268,3 +272,18 @@ cargo test --manifest-path src-tauri/Cargo.toml --lib translate::tests
 - **`Library libcublas.so.12 is not found or cannot be loaded` en runtime:** comprueba `ldconfig -p | grep cublas` o lanza el binario con `LD_LIBRARY_PATH=/opt/cuda-12.8/lib64` (`scripts/build-cuda.fish --run`).
 - **`/tmp` se queda sin espacio al extraer el `.run`:** descarga y usa `--tmpdir=/var/tmp/cuda-extract`.
 - **Diferencia con otros motores:** actualmente la selección de dispositivo `ComputeDevice::Cuda` está cableada en **LMT-60 Fast** (`src-tauri/src/translate/lmt.rs`). `local_nmt` y `nllb` siguen rechazando `Cuda` explícitamente hasta cablearlos.
+
+---
+
+## 8. Excepciones PCI de Tensor Cores en `sm_75` (TU116 / TU117)
+
+- **Problema:** en la arquitectura Turing (`sm_75`) coexisten chips **con** Tensor Cores (`TU102`/`TU104`/`TU106`, p. ej. RTX 2060 `10DE:1F08`) y chips **sin** Tensor Cores físicos (`TU116`/`TU117`, p. ej. GTX 1660 SUPER `10DE:21C4`). Comprobar solo `major >= 7` provocaba falsos positivos en `gpu_has_fp16_tensor_cores()` y `gpu_has_int8_tensor_cores()`, haciendo que `ComputeType::AUTO` eligiera `int8_float16` en lugar de `int8_float32`.
+- **Solución:** tabla mínima de excepciones basada en `Vendor ID:Device ID` consultada con `cudaDeviceGetAttribute(..., cudaDevAttrGpuPciDeviceId, device)` (CUDA 12.8+, sin `nvidia-smi`, NVML ni CUPTI). Solo se aplica cuando `major == 7 && minor == 5`.
+- **Fuente de clasificación:** base oficial `/usr/share/hwdata/pci.ids` versión `2026.12.03` (38 IDs `TU116`/`TU117` verificados con nombre comercial/profesional/móvil; `10DE:21C4` verificado además en hardware real).
+- **Separación de capacidades:** `gpu_supports_int8()` permanece intacta (`true` en `sm_75`, DP4A nativo). Las funciones de Tensor Cores no desactivan CUDA ni INT8.
+- **Limitaciones:**
+  - Requiere `CUDART_VERSION >= 12080` (en Toolkits anteriores la consulta devuelve `false` y se mantiene la heurística previa).
+  - No es un detector universal: los identificadores desconocidos o futuros siguen la política general basada en Compute Capability.
+  - No se incluyen placeholders PCI sin nombre comercial confirmado.
+- **Cómo añadir una excepción futura:** verifica el `Vendor:Device` real del chip en `pci.ids` y en documentación técnica del silicio (no solo el nombre comercial), añádelo al `switch` de `is_known_no_tensor_cores_pci_id()` en `CTranslate2/src/cuda/utils.cc` con comentario `(Vendor:Device | silicio | motivo | fuente)` y valida tanto la tabla como `resolve_compute_type(AUTO)` en hardware real o pruebas C++ de regresión.
+- **Parche reproducible:** incorporado en `samuelrubiodev/CTranslate2` @ `b4e743dd90c9fda74d657ed256cf434c96adb111` (rama `cuda-thrust-cccl-2.7.0`) y conservado como referencia en [`scripts/patches/ctranslate2-tu116-tu117-no-tensor-cores.patch`](../scripts/patches/ctranslate2-tu116-tu117-no-tensor-cores.patch).

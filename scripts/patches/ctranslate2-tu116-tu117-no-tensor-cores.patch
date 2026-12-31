@@ -1,0 +1,180 @@
+diff --git a/src/cuda/utils.cc b/src/cuda/utils.cc
+index 97916571..a4b5d1d3 100644
+--- a/src/cuda/utils.cc
++++ b/src/cuda/utils.cc
+@@ -221,20 +221,141 @@ namespace ctranslate2 {
+ 
+     // See docs.nvidia.com/deeplearning/sdk/tensorrt-support-matrix/index.html
+     // for hardware support of reduced precision.
++    //
++    // Turing (sm_75) is ambiguous by Compute Capability alone: TU102/TU104/TU106
++    // include Tensor Cores, while TU116/TU117 physically omit them (they still
++    // support native FP16 ALU and INT8 DP4A, so gpu_supports_int8() stays true).
++    // Only well-verified TU116/TU117 SKUs from pci.ids 2026.12.03 are listed here.
++    bool is_known_no_tensor_cores_pci_id(uint16_t vendor_id, uint16_t device_id) {
++      constexpr uint16_t kNvidiaVendorId = 0x10DE;
++      if (vendor_id != kNvidiaVendorId)
++        return false;
++
++      switch (device_id) {
++      // --- TU116 (no Tensor Cores; verified via pci.ids 2026.12.03) ---
++      case 0x2182: // 10DE:2182 | TU116   | GeForce GTX 1660 Ti       | pci.ids 2026.12.03
++      case 0x2184: // 10DE:2184 | TU116   | GeForce GTX 1660          | pci.ids 2026.12.03
++      case 0x2187: // 10DE:2187 | TU116   | GeForce GTX 1650 SUPER    | pci.ids 2026.12.03
++      case 0x2188: // 10DE:2188 | TU116   | GeForce GTX 1650 (TU116)  | pci.ids 2026.12.03
++      case 0x2189: // 10DE:2189 | TU116   | CMP 30HX                  | pci.ids 2026.12.03
++      case 0x2191: // 10DE:2191 | TU116M  | GeForce GTX 1660 Ti Mob.  | pci.ids 2026.12.03
++      case 0x2192: // 10DE:2192 | TU116M  | GeForce GTX 1650 Ti Mob.  | pci.ids 2026.12.03
++      case 0x21C4: // 10DE:21C4 | TU116   | GeForce GTX 1660 SUPER    | pci.ids 2026.12.03 + live HW
++      case 0x21D1: // 10DE:21D1 | TU116BM | GeForce GTX 1660 Ti Mob.  | pci.ids 2026.12.03
++
++      // --- TU117 (no Tensor Cores; verified via pci.ids 2026.12.03) ---
++      case 0x1F82: // 10DE:1F82 | TU117   | GeForce GTX 1650          | pci.ids 2026.12.03
++      case 0x1F83: // 10DE:1F83 | TU117   | GeForce GTX 1630          | pci.ids 2026.12.03
++      case 0x1F91: // 10DE:1F91 | TU117M  | GTX 1650 Mobile / Max-Q   | pci.ids 2026.12.03
++      case 0x1F92: // 10DE:1F92 | TU117M  | GeForce GTX 1650 Mobile   | pci.ids 2026.12.03
++      case 0x1F94: // 10DE:1F94 | TU117M  | GeForce GTX 1650 Mobile   | pci.ids 2026.12.03
++      case 0x1F95: // 10DE:1F95 | TU117M  | GeForce GTX 1650 Ti Mob.  | pci.ids 2026.12.03
++      case 0x1F96: // 10DE:1F96 | TU117M  | GTX 1650 Mobile / Max-Q   | pci.ids 2026.12.03
++      case 0x1F97: // 10DE:1F97 | TU117M  | GeForce MX450             | pci.ids 2026.12.03
++      case 0x1F98: // 10DE:1F98 | TU117M  | GeForce MX450             | pci.ids 2026.12.03
++      case 0x1F99: // 10DE:1F99 | TU117M  | GTX 1650 Mobile / Max-Q   | pci.ids 2026.12.03
++      case 0x1F9C: // 10DE:1F9C | TU117M  | GeForce MX450             | pci.ids 2026.12.03
++      case 0x1F9D: // 10DE:1F9D | TU117M  | GTX 1650 Mobile / Max-Q   | pci.ids 2026.12.03
++      case 0x1F9F: // 10DE:1F9F | TU117M  | GeForce MX550             | pci.ids 2026.12.03
++      case 0x1FA0: // 10DE:1FA0 | TU117M  | GeForce MX550             | pci.ids 2026.12.03
++      case 0x1FB0: // 10DE:1FB0 | TU117GLM| Quadro T1000 Mobile       | pci.ids 2026.12.03
++      case 0x1FB1: // 10DE:1FB1 | TU117GL | T600                      | pci.ids 2026.12.03
++      case 0x1FB2: // 10DE:1FB2 | TU117GLM| Quadro T400 Mobile        | pci.ids 2026.12.03
++      case 0x1FB6: // 10DE:1FB6 | TU117GLM| T600 Laptop GPU           | pci.ids 2026.12.03
++      case 0x1FB7: // 10DE:1FB7 | TU117GLM| T550 Laptop GPU           | pci.ids 2026.12.03
++      case 0x1FB8: // 10DE:1FB8 | TU117GLM| Quadro T2000 Mob. / Max-Q | pci.ids 2026.12.03
++      case 0x1FB9: // 10DE:1FB9 | TU117GLM| Quadro T1000 Mobile       | pci.ids 2026.12.03
++      case 0x1FBA: // 10DE:1FBA | TU117GLM| T600 Mobile               | pci.ids 2026.12.03
++      case 0x1FBB: // 10DE:1FBB | TU117GLM| Quadro T500 Mobile        | pci.ids 2026.12.03
++      case 0x1FBC: // 10DE:1FBC | TU117GLM| T1200 Laptop GPU          | pci.ids 2026.12.03
++      case 0x1FD9: // 10DE:1FD9 | TU117BM | GTX 1650 Mobile Refresh   | pci.ids 2026.12.03
++      case 0x1FDD: // 10DE:1FDD | TU117BM | GTX 1650 Mobile Refresh   | pci.ids 2026.12.03
++      case 0x1FF0: // 10DE:1FF0 | TU117GL | T1000 8GB                 | pci.ids 2026.12.03
++      case 0x1FF2: // 10DE:1FF2 | TU117GL | T400 4GB / T400E          | pci.ids 2026.12.03
++      case 0x1FF9: // 10DE:1FF9 | TU117GLM| Quadro T1000 Mobile       | pci.ids 2026.12.03
++        return true;
++      default:
++        return false;
++      }
++    }
++
++    bool get_gpu_pci_id(int device, uint16_t& vendor_id, uint16_t& device_id) {
++#if defined(CUDART_VERSION) && CUDART_VERSION >= 12080
++      if (device < 0) {
++        if (cudaGetDevice(&device) != cudaSuccess)
++          return false;
++      }
++      int raw_pci_id = 0;
++      // CUDA 12.8+: bits [15:0] = PCI vendor ID, bits [31:16] = PCI device ID.
++      if (cudaDeviceGetAttribute(&raw_pci_id, cudaDevAttrGpuPciDeviceId, device) != cudaSuccess)
++        return false;
++      const uint32_t packed = static_cast<uint32_t>(raw_pci_id);
++      vendor_id = static_cast<uint16_t>(packed & 0xFFFFu);
++      device_id = static_cast<uint16_t>((packed >> 16) & 0xFFFFu);
++      return vendor_id != 0;
++#else
++      (void)device;
++      (void)vendor_id;
++      (void)device_id;
++      return false;
++#endif
++    }
++
++    bool gpu_supports_int8_for(int major, int minor) {
++      return major > 6 || (major == 6 && minor == 1);
++    }
++
++    bool gpu_has_int8_tensor_cores_for(int major,
++                                       int minor,
++                                       bool has_pci_id,
++                                       uint16_t vendor_id,
++                                       uint16_t device_id) {
++      if (major == 7 && minor == 5 && has_pci_id
++          && is_known_no_tensor_cores_pci_id(vendor_id, device_id))
++        return false;
++      return major > 7 || (major == 7 && minor >= 2);
++    }
++
++    bool gpu_has_fp16_tensor_cores_for(int major,
++                                       int minor,
++                                       bool has_pci_id,
++                                       uint16_t vendor_id,
++                                       uint16_t device_id) {
++      if (major == 7 && minor == 5 && has_pci_id
++          && is_known_no_tensor_cores_pci_id(vendor_id, device_id))
++        return false;
++      return major >= 7;
++    }
+ 
+     bool gpu_supports_int8(int device) {
+       const cudaDeviceProp& device_prop = get_device_properties(device);
+-      return device_prop.major > 6 || (device_prop.major == 6 && device_prop.minor == 1);
++      return gpu_supports_int8_for(device_prop.major, device_prop.minor);
+     }
+ 
+     bool gpu_has_int8_tensor_cores(int device) {
+       const cudaDeviceProp& device_prop = get_device_properties(device);
+-      return device_prop.major > 7 || (device_prop.major == 7 && device_prop.minor >= 2);
++      uint16_t vendor_id = 0;
++      uint16_t device_id = 0;
++      const bool has_pci_id = (device_prop.major == 7 && device_prop.minor == 5)
++        && get_gpu_pci_id(device, vendor_id, device_id);
++      return gpu_has_int8_tensor_cores_for(device_prop.major,
++                                           device_prop.minor,
++                                           has_pci_id,
++                                           vendor_id,
++                                           device_id);
+     }
+ 
+     bool gpu_has_fp16_tensor_cores(int device) {
+       const cudaDeviceProp& device_prop = get_device_properties(device);
+-      return device_prop.major >= 7;
++      uint16_t vendor_id = 0;
++      uint16_t device_id = 0;
++      const bool has_pci_id = (device_prop.major == 7 && device_prop.minor == 5)
++        && get_gpu_pci_id(device, vendor_id, device_id);
++      return gpu_has_fp16_tensor_cores_for(device_prop.major,
++                                           device_prop.minor,
++                                           has_pci_id,
++                                           vendor_id,
++                                           device_id);
+     }
+ #endif
+ 
+diff --git a/src/cuda/utils.h b/src/cuda/utils.h
+index 7aa7bb89..5c77ff4e 100644
+--- a/src/cuda/utils.h
++++ b/src/cuda/utils.h
+@@ -1,5 +1,6 @@
+ #pragma once
+ 
++#include <cstdint>
+ #include <string>
+ 
+ #ifdef CT2_USE_HIP
+@@ -107,6 +108,19 @@ namespace ctranslate2 {
+     int get_gpu_count();
+     bool has_gpu();
+     const cudaDeviceProp& get_device_properties(int device = -1);
++    bool get_gpu_pci_id(int device, uint16_t& vendor_id, uint16_t& device_id);
++    bool is_known_no_tensor_cores_pci_id(uint16_t vendor_id, uint16_t device_id);
++    bool gpu_supports_int8_for(int major, int minor);
++    bool gpu_has_int8_tensor_cores_for(int major,
++                                       int minor,
++                                       bool has_pci_id,
++                                       uint16_t vendor_id,
++                                       uint16_t device_id);
++    bool gpu_has_fp16_tensor_cores_for(int major,
++                                       int minor,
++                                       bool has_pci_id,
++                                       uint16_t vendor_id,
++                                       uint16_t device_id);
+     bool gpu_supports_int8(int device = -1);
+     bool gpu_has_int8_tensor_cores(int device = -1);
+     bool gpu_has_fp16_tensor_cores(int device = -1);
