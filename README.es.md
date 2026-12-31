@@ -11,7 +11,7 @@
 <p>Convierte el audio del sistema, el audio de aplicaciones y tu micrófono en transcripción y traducción continua en tiempo real para pódcasts, vídeos y reuniones. Derivado de <a href="https://github.com/niyongsheng/AudioScript">AudioScript</a>, evolucionado para usar <strong>TinyASR</strong> como motor principal de reconocimiento de voz, <strong>LMT-60 Fast</strong> (inglés → español por defecto) para traducción local y una vista de lectura continua con tres modos de visualización.</p>
 
 <p>
-  <a href="docs/ARCHITECTURE.md">Arquitectura</a> ·
+  <a href="docs/ARCHITECTURE.es.md">Arquitectura</a> ·
   <a href="https://github.com/samuelrubiodev/audioscript-tinyasr/releases">Releases</a>
 </p>
 
@@ -92,7 +92,7 @@ npx tauri dev               # modo desarrollo
 npx tauri build             # empaquetar (deb / appimage / msi / dmg según SO)
 ```
 
-*(Nota: en Wayland/Hyprland, consulta [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) para reglas `windowrulev2` opcionales y respaldo `GDK_BACKEND=x11`.)*
+*(Nota: en Wayland/Hyprland, consulta [docs/ARCHITECTURE.es.md](docs/ARCHITECTURE.es.md) para reglas `windowrulev2` opcionales y respaldo `GDK_BACKEND=x11`.)*
 
 ## Contacto del autor original (AudioScript upstream)
 
