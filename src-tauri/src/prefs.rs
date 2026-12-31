@@ -302,6 +302,21 @@ mod tests {
     }
 
     #[test]
+    fn compute_device_and_precision_roundtrip_through_prefs() {
+        let p = parse(r#"{"computeDevice":"cuda","computePrecision":"int8-float16"}"#).unwrap();
+        assert_eq!(p.compute_device, crate::config::ComputeDevice::Cuda);
+        assert_eq!(
+            p.compute_precision,
+            crate::config::ComputePrecision::Int8Float16
+        );
+        let json = to_json(&p).unwrap();
+        assert_eq!(parse(&json).unwrap(), p);
+
+        let fp16 = parse(r#"{"computePrecision":"float16"}"#).unwrap();
+        assert_eq!(fp16.compute_precision, crate::config::ComputePrecision::Float16);
+    }
+
+    #[test]
     fn corrupt_file_loads_defaults_and_leaves_original_intact() {
         let path = temp_path("corrupt");
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();

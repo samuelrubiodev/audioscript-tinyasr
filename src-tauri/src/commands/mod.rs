@@ -1014,6 +1014,7 @@ fn json_arg<T: serde::de::DeserializeOwned>(args: &Value, key: &str) -> Result<T
 }
 
 fn app_info() -> Value {
+    let cuda = crate::translate::probe_cuda();
     json!({
         "name": "AudioScript",
         "version": env!("CARGO_PKG_VERSION"),
@@ -1026,6 +1027,13 @@ fn app_info() -> Value {
         "cpuVendor": crate::cpu::cpu_vendor().as_str(),
         "mklSupported": crate::cpu::mkl_supported(),
         "dnnlSupported": crate::cpu::dnnl_supported(),
+        "cudaCompiled": cuda.compiled,
+        "cudaAvailable": cuda.available,
+        "cudaDeviceName": cuda.device_name,
+        "cudaComputeCapability": cuda.compute_capability,
+        "cudaVramTotalMb": cuda.vram_total_mb,
+        "cudaCublasLoadable": cuda.cublas_loadable,
+        "cudaError": cuda.detail,
         "analyticsTier": crate::telemetry::ANALYTICS_TIER.as_str(),
         "builtAtMs": exe_mtime_ms(),
     })

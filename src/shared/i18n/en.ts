@@ -430,6 +430,17 @@ export const en: Messages = {
   'translate.dnnlUnavailable': 'Unavailable',
   'translate.dnnlStandbyReason': 'Intel MKL is active; oneDNN is used automatically if you turn MKL off',
   'translate.dnnlUnsupported': 'Not supported by this CPU; the compatible backend is used automatically',
+  'translate.deviceTitle': 'Translation compute device (LMT)',
+  'translate.deviceDescription':
+    'Applies only to LMT translation; ASR and VAD always run on CPU. Selecting CUDA fails explicitly if unavailable instead of silently falling back to CPU.',
+  'translate.deviceCpu': 'CPU (default)',
+  'translate.deviceCuda': 'CUDA (NVIDIA GPU)',
+  'translate.deviceCudaNotCompiled': 'This is a CPU-only build; compile with --features cuda to enable CUDA',
+  'translate.deviceCudaUnavailable': 'CUDA is unavailable',
+  'translate.precisionTitle': 'Translation compute precision',
+  'translate.precisionDescription':
+    'Controls CTranslate2 weight and compute precision. FP16 and INT8+FP16 require CUDA; CPU defaults to INT8+FP32.',
+  'translate.precisionAuto': 'Auto (CTranslate2 AUTO)',
 
   'overlay.title': 'Overlay',
   'overlay.loading': 'Loading configuration…',

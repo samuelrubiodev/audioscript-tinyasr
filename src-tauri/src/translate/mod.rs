@@ -195,13 +195,192 @@ pub(crate) fn resolve_threads(configured: Option<u8>) -> usize {
         .unwrap_or_else(mt_threads)
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CudaStatus {
+    pub compiled: bool,
+    pub available: bool,
+    pub device_count: usize,
+    pub device_name: Option<String>,
+    pub compute_capability: Option<String>,
+    pub vram_total_mb: Option<u64>,
+    pub cublas_loadable: bool,
+    pub detail: Option<String>,
+}
+
+#[cfg(feature = "cuda")]
+const CUBLAS_SONAME: &str = "libcublas.so.12";
+
+#[cfg(all(feature = "cuda", unix))]
+fn probe_cublas() -> Result<(), String> {
+    use std::ffi::{CStr, CString};
+
+    let lib_name = CString::new(CUBLAS_SONAME).expect("static CUBLAS_SONAME has no NUL");
+    // Match CTranslate2's cublas_stub.cc (`dlopen("libcublas.so.12", RTLD_LAZY)`).
+    let handle = unsafe { libc::dlopen(lib_name.as_ptr(), libc::RTLD_LAZY) };
+    if handle.is_null() {
+        let err_ptr = unsafe { libc::dlerror() };
+        let detail = if err_ptr.is_null() {
+            "unknown dlopen error".to_owned()
+        } else {
+            unsafe { CStr::from_ptr(err_ptr) }
+                .to_string_lossy()
+                .into_owned()
+        };
+        return Err(format!(
+            "{CUBLAS_SONAME} could not be loaded ({detail}). Ensure CUDA 12.8 libraries are registered with ldconfig or pass LD_LIBRARY_PATH=/opt/cuda-12.8/lib64."
+        ));
+    }
+    unsafe {
+        libc::dlclose(handle);
+    }
+    Ok(())
+}
+
+#[cfg(all(feature = "cuda", not(unix)))]
+fn probe_cublas() -> Result<(), String> {
+    Ok(())
+}
+
+#[cfg(feature = "cuda")]
+fn query_cuda_hardware_info() -> (Option<String>, Option<String>, Option<u64>) {
+    static INFO: std::sync::OnceLock<(Option<String>, Option<String>, Option<u64>)> =
+        std::sync::OnceLock::new();
+    INFO.get_or_init(|| {
+        let output = std::process::Command::new("nvidia-smi")
+            .args([
+                "--query-gpu=name,compute_cap,memory.total",
+                "--format=csv,noheader,nounits",
+            ])
+            .output()
+            .ok();
+        let Some(output) = output.filter(|o| o.status.success()) else {
+            return (None, None, None);
+        };
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let Some(line) = stdout.lines().next() else {
+            return (None, None, None);
+        };
+        let mut parts = line.split(',').map(str::trim);
+        let name = parts.next().filter(|s| !s.is_empty()).map(str::to_owned);
+        let cap = parts.next().filter(|s| !s.is_empty()).map(str::to_owned);
+        let vram = parts.next().and_then(|s| s.parse::<u64>().ok());
+        (name, cap, vram)
+    })
+    .clone()
+}
+
+pub fn probe_cuda() -> CudaStatus {
+    #[cfg(not(feature = "cuda"))]
+    {
+        CudaStatus {
+            compiled: false,
+            available: false,
+            device_count: 0,
+            device_name: None,
+            compute_capability: None,
+            vram_total_mb: None,
+            cublas_loadable: false,
+            detail: Some(
+                "CUDA acceleration is not enabled in this CPU build (compile with --features cuda)"
+                    .into(),
+            ),
+        }
+    }
+
+    #[cfg(feature = "cuda")]
+    {
+        let raw_count = ct2rs::sys::get_device_count(ct2rs::Device::CUDA);
+        let device_count = raw_count.max(0) as usize;
+        if device_count == 0 {
+            return CudaStatus {
+                compiled: true,
+                available: false,
+                device_count: 0,
+                device_name: None,
+                compute_capability: None,
+                vram_total_mb: None,
+                cublas_loadable: false,
+                detail: Some(
+                    "CUDA build enabled, but no compatible CUDA device was detected".into(),
+                ),
+            };
+        }
+
+        let (device_name, compute_capability, vram_total_mb) = query_cuda_hardware_info();
+        match probe_cublas() {
+            Ok(()) => CudaStatus {
+                compiled: true,
+                available: true,
+                device_count,
+                device_name,
+                compute_capability,
+                vram_total_mb,
+                cublas_loadable: true,
+                detail: None,
+            },
+            Err(err) => CudaStatus {
+                compiled: true,
+                available: false,
+                device_count,
+                device_name,
+                compute_capability,
+                vram_total_mb,
+                cublas_loadable: false,
+                detail: Some(err),
+            },
+        }
+    }
+}
+
+pub(crate) fn classify_cuda_error(raw: &str) -> String {
+    let lower = raw.to_ascii_lowercase();
+    if lower.contains("out of memory")
+        || lower.contains("cublas_status_alloc_failed")
+        || lower.contains("cuda_error_out_of_memory")
+    {
+        format!(
+            "CUDA out of memory on GPU: {raw}. Try a lower-memory precision (e.g. int8 or int8-float16), close other GPU applications, or explicitly switch translation back to CPU."
+        )
+    } else if lower.contains("libcublas")
+        || (lower.contains("cublas") && (lower.contains("not found") || lower.contains("cannot be loaded")))
+    {
+        format!(
+            "Failed to load cuBLAS runtime library dynamically: {raw}. Ensure CUDA 12.8 libraries are registered with ldconfig or pass LD_LIBRARY_PATH=/opt/cuda-12.8/lib64."
+        )
+    } else if lower.contains("cuda failed with error") || lower.contains("cublas failed with status") {
+        format!("CUDA execution error: {raw}")
+    } else {
+        raw.to_owned()
+    }
+}
+
 pub(crate) fn resolve_compute_type(precision: ComputePrecision) -> ct2rs::ComputeType {
     match precision {
-        ComputePrecision::Auto => ct2rs::ComputeType::DEFAULT,
+        ComputePrecision::Auto => ct2rs::ComputeType::AUTO,
         ComputePrecision::Int8 => ct2rs::ComputeType::INT8,
         ComputePrecision::Int8Float32 => ct2rs::ComputeType::INT8_FLOAT32,
+        ComputePrecision::Int8Float16 => ct2rs::ComputeType::INT8_FLOAT16,
+        ComputePrecision::Float16 => ct2rs::ComputeType::FLOAT16,
         ComputePrecision::Float32 => ct2rs::ComputeType::FLOAT32,
     }
+}
+
+pub(crate) fn validate_compute_precision(
+    device: ComputeDevice,
+    precision: ComputePrecision,
+) -> Result<(), TranslateError> {
+    if device == ComputeDevice::Cpu
+        && matches!(
+            precision,
+            ComputePrecision::Float16 | ComputePrecision::Int8Float16
+        )
+    {
+        return Err(TranslateError::PlatformUnavailable(format!(
+            "Compute precision '{}' is not supported on CPU; choose int8-float32, int8, float32, or auto, or explicitly select CUDA.",
+            precision.as_str()
+        )));
+    }
+    Ok(())
 }
 
 pub(crate) fn validate_compute_device(device: ComputeDevice) -> Result<(), TranslateError> {
@@ -209,7 +388,7 @@ pub(crate) fn validate_compute_device(device: ComputeDevice) -> Result<(), Trans
         ComputeDevice::Cpu => Ok(()),
         #[cfg(feature = "cuda")]
         ComputeDevice::Cuda => Err(TranslateError::PlatformUnavailable(
-            "CUDA device selection is currently implemented only for LMT-60 Fast".into(),
+            "CUDA device selection is currently implemented only for LMT-60".into(),
         )),
         #[cfg(not(feature = "cuda"))]
         ComputeDevice::Cuda => Err(TranslateError::PlatformUnavailable(
@@ -223,11 +402,14 @@ pub(crate) fn validate_cuda_compute_device(device: ComputeDevice) -> Result<(), 
         ComputeDevice::Cpu => Ok(()),
         #[cfg(feature = "cuda")]
         ComputeDevice::Cuda => {
-            if ct2rs::sys::get_device_count(ct2rs::Device::CUDA) > 0 {
+            let status = probe_cuda();
+            if status.available {
                 Ok(())
             } else {
                 Err(TranslateError::PlatformUnavailable(
-                    "CUDA build enabled, but no compatible CUDA device was detected".into(),
+                    status.detail.unwrap_or_else(|| {
+                        "CUDA build enabled, but CUDA runtime initialization failed".into()
+                    }),
                 ))
             }
         }
@@ -405,15 +587,89 @@ mod tests {
         assert_eq!(resolve_ct2_device(ComputeDevice::Cpu), ct2rs::Device::CPU);
     }
 
+    #[test]
+    fn compute_precision_maps_to_expected_ct2_types() {
+        assert_eq!(
+            resolve_compute_type(ComputePrecision::Auto),
+            ct2rs::ComputeType::AUTO
+        );
+        assert_eq!(
+            resolve_compute_type(ComputePrecision::Int8),
+            ct2rs::ComputeType::INT8
+        );
+        assert_eq!(
+            resolve_compute_type(ComputePrecision::Int8Float32),
+            ct2rs::ComputeType::INT8_FLOAT32
+        );
+        assert_eq!(
+            resolve_compute_type(ComputePrecision::Int8Float16),
+            ct2rs::ComputeType::INT8_FLOAT16
+        );
+        assert_eq!(
+            resolve_compute_type(ComputePrecision::Float16),
+            ct2rs::ComputeType::FLOAT16
+        );
+        assert_eq!(
+            resolve_compute_type(ComputePrecision::Float32),
+            ct2rs::ComputeType::FLOAT32
+        );
+    }
+
+    #[test]
+    fn fp16_precisions_are_rejected_on_cpu_but_allowed_on_cuda() {
+        assert!(matches!(
+            validate_compute_precision(ComputeDevice::Cpu, ComputePrecision::Float16),
+            Err(TranslateError::PlatformUnavailable(_))
+        ));
+        assert!(matches!(
+            validate_compute_precision(ComputeDevice::Cpu, ComputePrecision::Int8Float16),
+            Err(TranslateError::PlatformUnavailable(_))
+        ));
+        assert!(validate_compute_precision(ComputeDevice::Cpu, ComputePrecision::Int8Float32).is_ok());
+        assert!(validate_compute_precision(ComputeDevice::Cpu, ComputePrecision::Float32).is_ok());
+        assert!(validate_compute_precision(ComputeDevice::Cpu, ComputePrecision::Auto).is_ok());
+        assert!(validate_compute_precision(ComputeDevice::Cuda, ComputePrecision::Float16).is_ok());
+        assert!(
+            validate_compute_precision(ComputeDevice::Cuda, ComputePrecision::Int8Float16).is_ok()
+        );
+    }
+
+    #[test]
+    fn cuda_error_classifier_formats_oom_and_cublas_errors() {
+        let oom = classify_cuda_error("CUDA failed with error out of memory");
+        assert!(oom.contains("CUDA out of memory"), "{oom}");
+        let cublas = classify_cuda_error("Library libcublas.so.12 is not found or cannot be loaded");
+        assert!(cublas.contains("cuBLAS"), "{cublas}");
+        assert!(cublas.contains("LD_LIBRARY_PATH"), "{cublas}");
+        let generic = classify_cuda_error("CUDA failed with error invalid device ordinal");
+        assert!(generic.contains("CUDA execution error"), "{generic}");
+        assert_eq!(classify_cuda_error("plain error"), "plain error");
+    }
+
     #[cfg(not(feature = "cuda"))]
     #[test]
     fn cuda_device_is_rejected_in_cpu_only_build() {
+        let status = probe_cuda();
+        assert!(!status.compiled);
+        assert!(!status.available);
         assert!(matches!(
             validate_compute_device(ComputeDevice::Cuda),
             Err(TranslateError::PlatformUnavailable(_))
         ));
         assert!(matches!(
             validate_cuda_compute_device(ComputeDevice::Cuda),
+            Err(TranslateError::PlatformUnavailable(_))
+        ));
+    }
+
+    #[cfg(feature = "cuda")]
+    #[test]
+    fn cuda_device_maps_to_ct2_cuda_in_cuda_build() {
+        let status = probe_cuda();
+        assert!(status.compiled);
+        assert_eq!(resolve_ct2_device(ComputeDevice::Cuda), ct2rs::Device::CUDA);
+        assert!(matches!(
+            validate_compute_device(ComputeDevice::Cuda),
             Err(TranslateError::PlatformUnavailable(_))
         ));
     }

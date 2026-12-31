@@ -7,11 +7,11 @@ use std::time::{Duration, Instant};
 use ct2rs::tokenizers::hf::Tokenizer as HfTokenizer;
 
 use super::{
-    apply_zh_script, load_hf_tokenizer, resolve_compute_type, resolve_ct2_device, resolve_threads,
-    validate_cuda_compute_device, warm_text, StreamMetrics, StreamProgress, TranslateCaps,
-    TranslateError, Translator,
+    apply_zh_script, classify_cuda_error, load_hf_tokenizer, resolve_compute_type,
+    resolve_ct2_device, resolve_threads, validate_compute_precision, validate_cuda_compute_device,
+    warm_text, StreamMetrics, StreamProgress, TranslateCaps, TranslateError, Translator,
 };
-use crate::config::{base_lang, MtModelTier, TranslateConfig, ZhScript};
+use crate::config::{base_lang, ComputeDevice, ComputePrecision, MtModelTier, TranslateConfig, ZhScript};
 use crate::i18n::{tr, Key};
 use crate::models::catalog::{self, CatalogEntry};
 
@@ -204,6 +204,8 @@ pub struct LmtTranslator {
     static_prompt_plain: Vec<String>,
     static_prompt_ctx: Vec<String>,
     zh_script: ZhScript,
+    active_device: ComputeDevice,
+    active_precision: ComputePrecision,
     model_root: PathBuf,
     caps: TranslateCaps,
     entry: &'static CatalogEntry,
@@ -385,9 +387,27 @@ impl LmtTranslator {
             static_prompt_plain: Vec::new(),
             static_prompt_ctx: Vec::new(),
             zh_script: ZhScript::Simplified,
+            active_device: ComputeDevice::Cpu,
+            active_precision: ComputePrecision::default(),
             model_root,
             caps,
             entry: catalog::mt_entry(tier),
+        }
+    }
+
+    pub fn active_device(&self) -> ComputeDevice {
+        self.active_device
+    }
+
+    pub fn active_precision(&self) -> ComputePrecision {
+        self.active_precision
+    }
+
+    fn format_engine_error(&self, raw: String) -> String {
+        if self.active_device == ComputeDevice::Cuda {
+            classify_cuda_error(&raw)
+        } else {
+            raw
         }
     }
 
@@ -609,7 +629,7 @@ impl LmtTranslator {
                 }
             }
             Err(e) => {
-                let msg = e.to_string();
+                let msg = self.format_engine_error(e.to_string());
                 for (orig_idx, _, _) in group {
                     out[*orig_idx] = Some(Err(TranslateError::Internal(msg.clone())));
                 }
@@ -621,6 +641,7 @@ impl LmtTranslator {
 impl Translator for LmtTranslator {
     fn init(&mut self, cfg: &TranslateConfig) -> Result<(), TranslateError> {
         validate_cuda_compute_device(cfg.device)?;
+        validate_compute_precision(cfg.device, cfg.precision)?;
 
         let (source_name, target_name) = match (
             lmt_language(&cfg.source_lang),
@@ -654,12 +675,15 @@ impl Translator for LmtTranslator {
         tracing::info!(
             model = %self.entry.id,
             device = cfg.device.as_str(),
+            ct2_device = %device,
             precision = cfg.precision.as_str(),
+            ct2_compute_type = %compute_type,
             threads,
             source = source_name,
             target = target_name,
             "initializing LMT-60 translator"
         );
+        let t_load = Instant::now();
         let tok = LmtTokenizer::load(&dir)?;
         let static_prompt_plain = ct2rs::Tokenizer::encode(
             &tok,
@@ -671,8 +695,14 @@ impl Translator for LmtTranslator {
             &context_static_prefix(source_name, target_name),
         )
         .map_err(|e| TranslateError::ModelLoad(format!("encode static context prompt: {e}")))?;
-        let engine = ct2rs::Generator::with_tokenizer(&dir, tok, &config)
-            .map_err(|e| TranslateError::ModelLoad(format!("{}: {e}", dir.display())))?;
+        let engine = ct2rs::Generator::with_tokenizer(&dir, tok, &config).map_err(|e| {
+            let detail = if cfg.device == ComputeDevice::Cuda {
+                classify_cuda_error(&e.to_string())
+            } else {
+                e.to_string()
+            };
+            TranslateError::ModelLoad(format!("{}: {detail}", dir.display()))
+        })?;
 
         self.engine = Some(engine);
         self.source_name = source_name;
@@ -680,10 +710,28 @@ impl Translator for LmtTranslator {
         self.static_prompt_plain = static_prompt_plain;
         self.static_prompt_ctx = static_prompt_ctx;
         self.zh_script = cfg.zh_script;
+        self.active_device = cfg.device;
+        self.active_precision = cfg.precision;
 
         if let Err(e) = self.translate(warm_text(&cfg.source_lang)) {
+            if cfg.device == ComputeDevice::Cuda
+                && !matches!(e, TranslateError::Degenerate { .. })
+            {
+                // Release GPU allocations immediately on failed CUDA warmup (e.g. cuBLAS
+                // dlopen failure, kernel error, or OOM) instead of silently succeeding.
+                self.shutdown();
+                return Err(e);
+            }
             tracing::warn!("LMT warmup returned an error (ignored): {e}");
         }
+
+        tracing::info!(
+            model = %self.entry.id,
+            device = self.active_device.as_str(),
+            precision = self.active_precision.as_str(),
+            load_ms = t_load.elapsed().as_millis() as u64,
+            "LMT-60 translator ready"
+        );
 
         Ok(())
     }
@@ -721,7 +769,7 @@ impl Translator for LmtTranslator {
 
         let results = engine
             .generate_batch(&[prompt_suffix], &options, None)
-            .map_err(|e| TranslateError::Internal(e.to_string()))?;
+            .map_err(|e| TranslateError::Internal(self.format_engine_error(e.to_string())))?;
         let sequence = results
             .into_iter()
             .next()
@@ -801,6 +849,8 @@ impl Translator for LmtTranslator {
         self.engine = None;
         self.static_prompt_plain.clear();
         self.static_prompt_ctx.clear();
+        self.active_device = ComputeDevice::Cpu;
+        self.active_precision = ComputePrecision::default();
     }
 }
 
@@ -882,6 +932,42 @@ mod tests {
             t.translate("hello"),
             Err(TranslateError::NotInitialized)
         ));
+    }
+
+    #[test]
+    fn fp16_precision_on_cpu_is_rejected_during_init() {
+        let mut t = LmtTranslator::new(PathBuf::from("/nonexistent/lmt"), MtModelTier::LmtFast);
+        for precision in [ComputePrecision::Float16, ComputePrecision::Int8Float16] {
+            let cfg = TranslateConfig {
+                source_lang: "en".into(),
+                target_lang: "es".into(),
+                device: ComputeDevice::Cpu,
+                precision,
+                ..Default::default()
+            };
+            assert!(matches!(
+                t.init(&cfg),
+                Err(TranslateError::PlatformUnavailable(_))
+            ));
+        }
+    }
+
+    #[cfg(not(feature = "cuda"))]
+    #[test]
+    fn cuda_init_is_rejected_explicitly_in_cpu_build() {
+        let mut t = LmtTranslator::new(PathBuf::from("/nonexistent/lmt"), MtModelTier::LmtFast);
+        let cfg = TranslateConfig {
+            source_lang: "en".into(),
+            target_lang: "es".into(),
+            device: ComputeDevice::Cuda,
+            precision: ComputePrecision::Float32,
+            ..Default::default()
+        };
+        assert!(matches!(
+            t.init(&cfg),
+            Err(TranslateError::PlatformUnavailable(_))
+        ));
+        assert_eq!(t.active_device(), ComputeDevice::Cpu);
     }
 
     #[test]
@@ -1402,6 +1488,220 @@ mod tests {
                 crate::translate::degenerate_translation(out).is_none(),
                 "batch translation #{i} must not be degenerate: {out:?}"
             );
+        }
+    }
+
+    #[cfg(all(feature = "cuda", unix))]
+    fn process_cpu_ms() -> u64 {
+        let mut ts = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        let rc = unsafe { libc::clock_gettime(libc::CLOCK_PROCESS_CPUTIME_ID, &mut ts) };
+        if rc == 0 {
+            (ts.tv_sec as u64) * 1000 + (ts.tv_nsec as u64) / 1_000_000
+        } else {
+            0
+        }
+    }
+
+    #[cfg(all(feature = "cuda", not(unix)))]
+    fn process_cpu_ms() -> u64 {
+        0
+    }
+
+    #[cfg(feature = "cuda")]
+    fn query_gpu_mem_used_mib() -> Option<u64> {
+        let output = std::process::Command::new("nvidia-smi")
+            .args(["--query-gpu=memory.used", "--format=csv,noheader,nounits"])
+            .output()
+            .ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .next()?
+            .trim()
+            .parse::<u64>()
+            .ok()
+    }
+
+    #[cfg(feature = "cuda")]
+    #[test]
+    #[ignore = "需要本地 LMT 模型与 CUDA GPU：AUDIOSCRIPT_LMT_DIR"]
+    fn cuda_inference_matches_cpu_and_benchmarks_compute_types() {
+        let dir = PathBuf::from(
+            std::env::var("AUDIOSCRIPT_LMT_DIR")
+                .expect("设置 AUDIOSCRIPT_LMT_DIR 指向转换后的模型目录"),
+        );
+        let status = crate::translate::probe_cuda();
+        println!("CUDA_STATUS={status:?}");
+        assert!(status.available, "CUDA must be available: {:?}", status.detail);
+
+        let sentences = [
+            "Hello everyone. Today we are testing local real-time translation with LMT-60 Fast.",
+            "The UN also hopes to finalize a fund to help countries affected by global warming.",
+            "We need to make sure that real-time transcription stays accurate.",
+            "Let us review the quarterly numbers before the meeting ends.",
+            "This local model runs completely offline without any cloud API.",
+            "Thank you everyone for joining the call today.",
+            "Please share the updated schedule with the engineering team.",
+            "Our audio pipeline processes sixteen kilohertz mono streams.",
+        ];
+        let empty_ctx: Vec<String> = Vec::new();
+        let batch_items: Vec<(&str, &[String])> =
+            sentences.iter().map(|s| (*s, empty_ctx.as_slice())).collect();
+
+        // CPU baseline (default int8-float32, oneDNN on AMD)
+        let cpu_t_init = Instant::now();
+        let mut cpu_t = LmtTranslator::new(dir.clone(), MtModelTier::LmtFast);
+        let cpu_cfg = TranslateConfig {
+            source_lang: "en".into(),
+            target_lang: "es".into(),
+            device: ComputeDevice::Cpu,
+            precision: ComputePrecision::Int8Float32,
+            ..Default::default()
+        };
+        cpu_t.init(&cpu_cfg).expect("cpu init");
+        let cpu_init_ms = cpu_t_init.elapsed().as_millis() as u64;
+
+        let cpu_proc_0 = process_cpu_ms();
+        let cpu_t_seq = Instant::now();
+        let cpu_outputs: Vec<String> = sentences
+            .iter()
+            .map(|s| cpu_t.translate(s).expect("cpu translate"))
+            .collect();
+        let cpu_seq_ms = cpu_t_seq.elapsed().as_millis() as u64;
+        let cpu_seq_cpu_ms = process_cpu_ms().saturating_sub(cpu_proc_0);
+
+        let cpu_t_batch = Instant::now();
+        let cpu_batch: Vec<String> = cpu_t
+            .translate_batch_with_context(&batch_items)
+            .into_iter()
+            .map(|r| r.expect("cpu batch"))
+            .collect();
+        let cpu_batch_ms = cpu_t_batch.elapsed().as_millis() as u64;
+        cpu_t.shutdown();
+
+        println!(
+            "BENCH device=cpu precision=int8-float32 init_ms={cpu_init_ms} seq_ms={cpu_seq_ms} seq_cpu_ms={cpu_seq_cpu_ms} batch_ms={cpu_batch_ms} sample0={:?}",
+            cpu_outputs[0]
+        );
+        assert!(!cpu_outputs[0].trim().is_empty());
+        assert_eq!(cpu_batch.len(), sentences.len());
+
+        // Test CUDA compute types, starting with Float32 for correctness.
+        let gpu_precisions = [
+            ComputePrecision::Float32,
+            ComputePrecision::Float16,
+            ComputePrecision::Int8Float16,
+            ComputePrecision::Int8Float32,
+            ComputePrecision::Int8,
+            ComputePrecision::Auto,
+        ];
+
+        for precision in gpu_precisions {
+            let mem_before = query_gpu_mem_used_mib();
+            let t_init = Instant::now();
+            let mut gpu_t = LmtTranslator::new(dir.clone(), MtModelTier::LmtFast);
+            let cfg = TranslateConfig {
+                source_lang: "en".into(),
+                target_lang: "es".into(),
+                device: ComputeDevice::Cuda,
+                precision,
+                ..Default::default()
+            };
+            match gpu_t.init(&cfg) {
+                Ok(()) => {
+                    assert_eq!(gpu_t.active_device(), ComputeDevice::Cuda);
+                    let init_ms = t_init.elapsed().as_millis() as u64;
+                    let mem_loaded = query_gpu_mem_used_mib();
+
+                    let proc_0 = process_cpu_ms();
+                    let t_seq = Instant::now();
+                    let outputs: Vec<String> = sentences
+                        .iter()
+                        .map(|s| gpu_t.translate(s).expect("cuda translate"))
+                        .collect();
+                    let seq_ms = t_seq.elapsed().as_millis() as u64;
+                    let seq_cpu_ms = process_cpu_ms().saturating_sub(proc_0);
+
+                    let t_batch = Instant::now();
+                    let batch_out: Vec<String> = gpu_t
+                        .translate_batch_with_context(&batch_items)
+                        .into_iter()
+                        .map(|r| r.expect("cuda batch"))
+                        .collect();
+                    let batch_ms = t_batch.elapsed().as_millis() as u64;
+
+                    let mut stream_updates = Vec::new();
+                    let (stream_res, stream_metrics) = gpu_t
+                        .translate_batch_streaming_with_metrics(
+                            &[(sentences[0], empty_ctx.as_slice())],
+                            None,
+                            &mut |p| stream_updates.push(p),
+                        );
+                    let streamed = stream_res.into_iter().next().unwrap().expect("cuda stream");
+                    let mem_after_infer = query_gpu_mem_used_mib();
+
+                    let exact_vs_cpu = outputs
+                        .iter()
+                        .zip(cpu_outputs.iter())
+                        .filter(|(a, b)| a == b)
+                        .count();
+                    let vram_delta_loaded = mem_before
+                        .zip(mem_loaded)
+                        .map(|(b, a)| a.saturating_sub(b));
+                    let vram_delta_infer = mem_before
+                        .zip(mem_after_infer)
+                        .map(|(b, a)| a.saturating_sub(b));
+
+                    println!(
+                        "BENCH device=cuda precision={} init_ms={init_ms} seq_ms={seq_ms} seq_cpu_ms={seq_cpu_ms} batch_ms={batch_ms} stream_ms={} ttft_ms={:?} updates={} exact_vs_cpu={exact_vs_cpu}/{} vram_before={mem_before:?} vram_loaded={mem_loaded:?} vram_after={mem_after_infer:?} vram_delta_loaded={vram_delta_loaded:?} vram_delta_infer={vram_delta_infer:?} sample0={:?}",
+                        precision.as_str(),
+                        stream_metrics.total_ms,
+                        stream_metrics.first_token_ms,
+                        stream_metrics.updates_emitted,
+                        sentences.len(),
+                        outputs[0]
+                    );
+
+                    for (i, out) in outputs.iter().enumerate() {
+                        assert!(
+                            crate::translate::degenerate_translation(out).is_none(),
+                            "cuda {} output #{i} degenerate: {out:?}",
+                            precision.as_str()
+                        );
+                    }
+                    assert_eq!(batch_out.len(), sentences.len());
+                    assert!(
+                        !stream_updates.is_empty(),
+                        "cuda {} streaming emitted no updates",
+                        precision.as_str()
+                    );
+                    assert_eq!(
+                        stream_updates.last().unwrap().text.trim(),
+                        streamed.trim(),
+                        "cuda {} streaming final text mismatch",
+                        precision.as_str()
+                    );
+
+                    gpu_t.shutdown();
+                    assert_eq!(gpu_t.active_device(), ComputeDevice::Cpu);
+                    let mem_after_shutdown = query_gpu_mem_used_mib();
+                    println!(
+                        "SHUTDOWN precision={} vram_after_shutdown={mem_after_shutdown:?}",
+                        precision.as_str()
+                    );
+                }
+                Err(e) => {
+                    println!(
+                        "BENCH device=cuda precision={} FAILED err={e}",
+                        precision.as_str()
+                    );
+                }
+            }
         }
     }
 }

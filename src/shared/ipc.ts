@@ -136,6 +136,13 @@ export interface AppInfo {
   cpuVendor: 'intel' | 'amd' | 'other'
   mklSupported: boolean
   dnnlSupported: boolean
+  cudaCompiled: boolean
+  cudaAvailable: boolean
+  cudaDeviceName?: string | null
+  cudaComputeCapability?: string | null
+  cudaVramTotalMb?: number | null
+  cudaCublasLoadable: boolean
+  cudaError?: string | null
   analyticsTier: AnalyticsTier
   builtAtMs: number | null
 }

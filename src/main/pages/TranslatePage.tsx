@@ -3,6 +3,8 @@ import { useStore } from '@/main/store'
 import { useModels } from '@/main/useModels'
 import { type MessageKey, useI18n } from '@/shared/i18n'
 import {
+  ComputeDevice,
+  ComputePrecision,
   type ConfigDefaults,
   configDefaults,
   EngineType,
@@ -83,6 +85,10 @@ export function TranslatePage() {
     setError,
     mklEnabled,
     setMklEnabled,
+    computeDevice,
+    setComputeDevice,
+    computePrecision,
+    setComputePrecision,
   } = useStore()
   const { locale, t } = useI18n()
   const { list: models, setList: setModels } = useModels()
@@ -93,6 +99,21 @@ export function TranslatePage() {
   const isAmdCpu = info?.cpuVendor === 'amd'
   const mklActive = mklSupported && mklEnabled
   const dnnlActive = dnnlSupported && !mklActive
+  const cudaCompiled = info?.cudaCompiled === true
+  const cudaAvailable = info?.cudaAvailable === true
+  const cudaHardwareLabel = useMemo(() => {
+    const parts: string[] = []
+    if (info?.cudaDeviceName) parts.push(info.cudaDeviceName)
+    if (info?.cudaComputeCapability) parts.push(`sm_${info.cudaComputeCapability.replace('.', '')}`)
+    if (info?.cudaVramTotalMb) parts.push(`${info.cudaVramTotalMb} MiB`)
+    return parts.join(' · ')
+  }, [info?.cudaDeviceName, info?.cudaComputeCapability, info?.cudaVramTotalMb])
+  const cudaUnavailableReason = !cudaCompiled
+    ? t('translate.deviceCudaNotCompiled')
+    : !cudaAvailable
+      ? (info?.cudaError ?? t('translate.deviceCudaUnavailable'))
+      : undefined
+  const showAdvanced = showCpuAccel || cudaCompiled || computeDevice === ComputeDevice.Cuda
   const [dismissedCapturing, setDismissedCapturing] = useState(false)
 
   useEffect(() => {
@@ -490,41 +511,111 @@ export function TranslatePage() {
         />
       </SettingsGroup>
 
-      {showCpuAccel && (
+      {showAdvanced && (
         <SettingsGroup title={t('translate.advancedGroup')}>
           <SettingsRow
             icon="chip"
-            title={t('translate.mklTitle')}
-            description={t('translate.mklDescription')}
-            unavailableReason={
-              !mklSupported ? (isAmdCpu ? t('translate.mklIntelOnly') : t('translate.mklUnsupported')) : undefined
+            title={t('translate.deviceTitle')}
+            description={
+              cudaAvailable && cudaHardwareLabel
+                ? `${t('translate.deviceDescription')} (${cudaHardwareLabel})`
+                : t('translate.deviceDescription')
             }
+            unavailableReason={cudaUnavailableReason}
             control={
-              <Switch
-                label={t('translate.mklTitle')}
-                checked={mklActive}
-                disabled={!mklSupported}
-                onChange={setMklEnabled}
+              <Select
+                label={t('translate.deviceTitle')}
+                value={computeDevice}
+                options={[
+                  { value: ComputeDevice.Cpu, label: t('translate.deviceCpu') },
+                  {
+                    value: ComputeDevice.Cuda,
+                    label: t('translate.deviceCuda'),
+                    subtitle: cudaAvailable
+                      ? cudaHardwareLabel || 'CUDA'
+                      : cudaCompiled
+                        ? t('translate.deviceCudaUnavailable')
+                        : 'CPU-only build',
+                    disabled: !cudaAvailable && computeDevice !== ComputeDevice.Cuda,
+                  },
+                ]}
+                onChange={(value) => setComputeDevice(value as ComputeDevice)}
+                disabled={capturing}
+                className="w-[16rem]"
               />
             }
           />
           <SettingsRow
             icon="chip"
-            title={t('translate.dnnlTitle')}
-            description={t('translate.dnnlDescription')}
-            unavailableReason={
-              !dnnlSupported ? t('translate.dnnlUnsupported') : mklActive ? t('translate.dnnlStandbyReason') : undefined
-            }
+            title={t('translate.precisionTitle')}
+            description={t('translate.precisionDescription')}
             control={
-              <StatusBadge tone={dnnlActive ? 'ok' : 'muted'}>
-                {dnnlActive
-                  ? t('translate.dnnlActive')
-                  : dnnlSupported
-                    ? t('translate.dnnlStandby')
-                    : t('translate.dnnlUnavailable')}
-              </StatusBadge>
+              <Select
+                label={t('translate.precisionTitle')}
+                value={computePrecision}
+                options={[
+                  { value: ComputePrecision.Int8Float32, label: 'INT8 + FP32' },
+                  { value: ComputePrecision.Int8, label: 'INT8' },
+                  { value: ComputePrecision.Float32, label: 'FP32' },
+                  {
+                    value: ComputePrecision.Int8Float16,
+                    label: 'INT8 + FP16',
+                    disabled: computeDevice !== ComputeDevice.Cuda,
+                  },
+                  {
+                    value: ComputePrecision.Float16,
+                    label: 'FP16',
+                    disabled: computeDevice !== ComputeDevice.Cuda,
+                  },
+                  { value: ComputePrecision.Auto, label: t('translate.precisionAuto') },
+                ]}
+                onChange={(value) => setComputePrecision(value as ComputePrecision)}
+                disabled={capturing}
+                className="w-[16rem]"
+              />
             }
           />
+          {showCpuAccel && (
+            <>
+              <SettingsRow
+                icon="chip"
+                title={t('translate.mklTitle')}
+                description={t('translate.mklDescription')}
+                unavailableReason={
+                  !mklSupported ? (isAmdCpu ? t('translate.mklIntelOnly') : t('translate.mklUnsupported')) : undefined
+                }
+                control={
+                  <Switch
+                    label={t('translate.mklTitle')}
+                    checked={mklActive}
+                    disabled={!mklSupported}
+                    onChange={setMklEnabled}
+                  />
+                }
+              />
+              <SettingsRow
+                icon="chip"
+                title={t('translate.dnnlTitle')}
+                description={t('translate.dnnlDescription')}
+                unavailableReason={
+                  !dnnlSupported
+                    ? t('translate.dnnlUnsupported')
+                    : mklActive
+                      ? t('translate.dnnlStandbyReason')
+                      : undefined
+                }
+                control={
+                  <StatusBadge tone={dnnlActive ? 'ok' : 'muted'}>
+                    {dnnlActive
+                      ? t('translate.dnnlActive')
+                      : dnnlSupported
+                        ? t('translate.dnnlStandby')
+                        : t('translate.dnnlUnavailable')}
+                  </StatusBadge>
+                }
+              />
+            </>
+          )}
         </SettingsGroup>
       )}
     </Page>
